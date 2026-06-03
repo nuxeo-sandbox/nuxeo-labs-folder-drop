@@ -22,7 +22,7 @@ Contributors:
 
 <dom-module id="nuxeo-labs-folder-drop">
   <template>
-    <style include="nuxeo-styles nuxeo-action-button-styles nuxeo-labs-folder-drop-styles">
+    <style include="nuxeo-styles nuxeo-action-button-styles nuxeo-button-styles nuxeo-labs-folder-drop-styles">
     </style>
 
     <nuxeo-connection id="nx"></nuxeo-connection>
@@ -32,7 +32,7 @@ Contributors:
 
     <!-- The action button -->
     <template is="dom-if" if="[[display]]">
-      <div on-click="_openDialog">
+      <div class="action" on-click="_openDialog">
         <paper-icon-button id="dropFolderBtn" icon="icons:folder" noink></paper-icon-button>
         <span class="label" hidden$="[[!showLabel]]">[[i18n('folderDrop.action.tooltip')]]</span>
         <nuxeo-tooltip for="dropFolderBtn">[[i18n('folderDrop.action.tooltip')]]</nuxeo-tooltip>
