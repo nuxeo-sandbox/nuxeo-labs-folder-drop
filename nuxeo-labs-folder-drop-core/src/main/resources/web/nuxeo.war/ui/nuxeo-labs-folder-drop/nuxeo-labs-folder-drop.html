@@ -32,9 +32,11 @@ Contributors:
 
     <!-- The action button -->
     <template is="dom-if" if="[[display]]">
-      <paper-icon-button id="dropFolderBtn" icon="icons:folder" on-tap="_openDialog" noink></paper-icon-button>
-      <span class="label" hidden$="[[!showLabel]]">[[i18n('folderDrop.action.tooltip')]]</span>
-      <nuxeo-tooltip for="dropFolderBtn">[[i18n('folderDrop.action.tooltip')]]</nuxeo-tooltip>
+      <div on-click="_openDialog">
+        <paper-icon-button id="dropFolderBtn" icon="icons:folder" noink></paper-icon-button>
+        <span class="label" hidden$="[[!showLabel]]">[[i18n('folderDrop.action.tooltip')]]</span>
+        <nuxeo-tooltip for="dropFolderBtn">[[i18n('folderDrop.action.tooltip')]]</nuxeo-tooltip>
+      </div>
     </template>
 
     <!-- The dialog -->
