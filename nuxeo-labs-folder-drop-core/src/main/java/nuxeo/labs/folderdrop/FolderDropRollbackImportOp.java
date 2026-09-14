@@ -82,7 +82,7 @@ public class FolderDropRollbackImportOp {
      *
      * @since 2025.6
      */
-    public static final String PROP_MAX_AGE_SECONDS = "org.nuxeo.web.ui.folderDrop.rollbackMaxAgeInSeconds";
+    public static final String PROP_MAX_AGE_SECONDS = "org.nuxeo.folderDrop.rollbackMaxAgeInSeconds";
 
     public static final long DEFAULT_MAX_AGE_SECONDS = 3600L;
 

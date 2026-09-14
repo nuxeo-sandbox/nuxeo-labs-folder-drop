@@ -5,7 +5,7 @@
 
   <!-- 0s: every document is immediately "too old" for FolderDrop.RollbackImport -->
   <extension target="org.nuxeo.runtime.ConfigurationService" point="configuration">
-    <property name="org.nuxeo.web.ui.folderDrop.rollbackMaxAgeInSeconds">0</property>
+    <property name="org.nuxeo.folderDrop.rollbackMaxAgeInSeconds">0</property>
   </extension>
 
 </component>

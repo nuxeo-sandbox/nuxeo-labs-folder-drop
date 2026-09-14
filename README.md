@@ -193,7 +193,7 @@ Two more properties are server-side only and are never exposed to the browser:
 
 | Property | Default | Description |
 |---|---|---|
-| `org.nuxeo.web.ui.folderDrop.rollbackMaxAgeInSeconds` | `3600` | Maximum age of a document that `FolderDrop.RollbackImport` accepts to permanently delete. Keeps the operation from being usable as a general-purpose "delete without trash" tool. |
+| `org.nuxeo.folderDrop.rollbackMaxAgeInSeconds` | `3600` | Maximum age of a document that `FolderDrop.RollbackImport` accepts to permanently delete. Keeps the operation from being usable as a general-purpose "delete without trash" tool. |
 | `org.nuxeo.folderDrop.enforceFiltersOnCreate` | `false` | Enables the repository-wide enforcement listener. See [Enforcement](#enforcement) — read the warning first. |
 
 Example `nuxeo.conf`:
@@ -470,7 +470,7 @@ Because this is a destructive primitive reachable by any authenticated user thro
 
 - be a direct child of `parentId`;
 - have been created by the caller (`dc:creator`);
-- have been created less than `org.nuxeo.web.ui.folderDrop.rollbackMaxAgeInSeconds` ago (default 1 hour).
+- have been created less than `org.nuxeo.folderDrop.rollbackMaxAgeInSeconds` ago (default 1 hour).
 
 The caller must also hold `AddChildren` on `parentId`. Deletion is chunked so a large aborted import does not exhaust the transaction timeout.
 

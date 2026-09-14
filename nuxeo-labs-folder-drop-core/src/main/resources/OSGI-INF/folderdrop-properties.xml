@@ -4,9 +4,14 @@
   <documentation>
     Runtime properties driving the FolderDrop plugin.
 
-    All of them but rollbackMaxAgeInSeconds start with "org.nuxeo.web.ui", which means they are
-    exposed to Nuxeo Web UI through Nuxeo.UI.config. The server reads the very same properties, so
-    the client and the server can never disagree about the filters and the limits.
+    Properties prefixed with "org.nuxeo.web.ui" are exposed to Nuxeo Web UI through
+    Nuxeo.UI.config (see config.jsp). The server reads the very same properties, so the client
+    and the server can never disagree about the filters and the limits.
+
+    Server-only properties deliberately use the "org.nuxeo.folderDrop" prefix instead, so they
+    are NOT shipped to every browser in config.jsp:
+      - org.nuxeo.folderDrop.rollbackMaxAgeInSeconds
+      - org.nuxeo.folderDrop.enforceFiltersOnCreate (see folderdrop-listeners.xml)
 
     @since 2025.1
   </documentation>
@@ -33,7 +38,7 @@
       operation from being usable as a general-purpose "delete without trash" tool.
       Server-side only: the Web UI never reads it.
     -->
-    <property name="org.nuxeo.web.ui.folderDrop.rollbackMaxAgeInSeconds">3600</property>
+    <property name="org.nuxeo.folderDrop.rollbackMaxAgeInSeconds">3600</property>
   </extension>
 
 </component>

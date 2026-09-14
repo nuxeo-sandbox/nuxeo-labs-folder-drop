@@ -464,13 +464,44 @@ public class TestFolderDropService {
         assertTrue("The document must not have been deleted", session.exists(new IdRef(id)));
     }
 
+    /**
+     * A grand-child is not a direct child: it must be refused even though it lives under the parent.
+     * Only top-level ids are meant to be passed, Nuxeo cascades the rest.
+     */
     @Test
-    public void testRollbackImportIgnoresUnknownIds() throws OperationException {
-        // Unknown ids are skipped silently; the operation must not fail
+    public void testRollbackImportRefusesNonDirectChild() {
+        var ids = createChildFolders(1);
+        var nested = session.createDocumentModel(testFolder.getPathAsString() + "/child0", "nested", "Folder");
+        nested = session.createDocument(nested);
+        session.save();
+        var nestedId = nested.getId();
+
         try (var ctx = new OperationContext(session)) {
             var params = new HashMap<String, Object>();
             params.put("parentId", testFolder.getId());
-            params.put("ids", "00000000-0000-0000-0000-000000000000, , ");
+            params.put("ids", nestedId);
+            automationService.run(ctx, FolderDropRollbackImportOp.ID, params);
+            fail("Expected a DocumentSecurityException for a grand-child");
+        } catch (OperationException | NuxeoException e) {
+            assertTrue(getRootMessage(e).contains("is not a direct child of"));
+        }
+        assertTrue(session.exists(new IdRef(nestedId)));
+        assertTrue(session.exists(new IdRef(ids.get(0))));
+    }
+
+    @Test
+    public void testRollbackImportIgnoresUnknownIds() throws OperationException {
+        /*
+          Unknown ids are skipped silently; the operation must not fail. Use a random UUID: the
+          all-zeroes one is the repository root id on a real instance, which makes the test pass
+          for the wrong reason (the root is rejected as "not a direct child", not skipped).
+        */
+        var unknownId = java.util.UUID.randomUUID().toString();
+        assertFalse(session.exists(new IdRef(unknownId)));
+        try (var ctx = new OperationContext(session)) {
+            var params = new HashMap<String, Object>();
+            params.put("parentId", testFolder.getId());
+            params.put("ids", unknownId + ", , ");
             automationService.run(ctx, FolderDropRollbackImportOp.ID, params);
         }
     }
