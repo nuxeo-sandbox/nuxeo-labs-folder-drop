@@ -1,0 +1,178 @@
+# AGENTS.md - Nuxeo Labs Folder Drop
+
+## Project Overview
+
+Nuxeo plugin for LTS 2025 that adds drag-and-drop folder import to Nuxeo Web UI, preserving folder hierarchy. Two modules: `nuxeo-labs-folder-drop-core` (Java bundle + Web UI elements) and `nuxeo-labs-folder-drop-package` (Marketplace package assembly).
+
+## Build Commands
+
+```bash
+mvn clean install                              # Full build with tests
+mvn clean install -DskipTests                  # Build without tests
+mvn clean install -pl nuxeo-labs-folder-drop-core  # Core module only
+mvn test -pl nuxeo-labs-folder-drop-core       # Run tests only
+```
+
+## Architecture
+
+### Two Upload Elements
+
+The plugin ships **two** Web UI elements for file upload, only one active at a time:
+
+1. **`nuxeo-labs-folder-drop`** (default, `display` attribute present) — uploads files sequentially through the Nuxeo server via `this.$.nx.batchUpload()` (JS SDK `Batch` object). Works everywhere.
+2. **`nuxeo-labs-folder-drop-s3`** (hidden by default, no `display` attribute) — uses `Nuxeo.UploaderBehavior` so the S3 direct upload provider is used automatically. Shows per-file progress and parallel uploads.
+
+Both elements share all common logic via `FolderDropCommonBehavior` defined in `nuxeo-labs-folder-drop-common.html`. Each element only implements `_uploadFiles()` (returns `Promise<batchId>`) and upload-specific UI/state.
+
+**Switching**: by default the choice is driven by the `org.nuxeo.web.ui.folderDrop.uploadProvider` runtime property (`server` | `s3` | `auto`, default `auto`) — see Runtime Properties below. The bundle file declares a tiny wrapper `nuxeo-labs-folder-drop-button` that reads the property and renders the right element. `auto` mirrors `Nuxeo.UI.config.s3.useDirectUpload` (the same flag the Web UI S3 addon uses to set its default provider), so the choice always matches the configured upload provider. A developer can still bypass the wrapper by overriding the slot contribution in Studio with a direct reference to `nuxeo-labs-folder-drop` or `nuxeo-labs-folder-drop-s3` (in which case the `display` Polymer boolean attribute — presence = true, absence = false — controls visibility).
+
+### Shared Behavior Contract
+
+`FolderDropCommonBehavior` provides:
+- All shared properties, tree reading, config validation, drag & drop, duplicate check
+- Upload orchestration (`_startUpload`): calls `this._uploadFiles()` then resolve types → create folders → import files
+- Each concrete element must implement `_uploadFiles()` returning `Promise<batchId>` and optionally `_resetUploader()` for cleanup
+
+### Two Modes of Operation (server-side)
+
+1. **Default (no callback chain)**: Folders become "Folder" documents. Files use FileManager.Import.
+2. **With callback chain**: `FolderDrop.ResolveTypes` operation calls the chain per item. Chain sets context variable `FolderDrop_Result` = `{"docType": "..."}`. All documents are then created explicitly. If the chain returns `null` / no `docType`, the server falls back to its default (`FolderDropServiceImpl.setDefaultDocType()`): "Folder" for folders, FileManager.Import for files.
+
+### Server-Side Filters & Limits
+
+`FolderDropServiceImpl` enforces:
+- `MAX_ITEMS = 5000` — hard cap on items per drop (folders + files combined), plus `MAX_TREE_JSON_LENGTH` (4 MB) checked before parsing.
+- `validateLimits()` re-checks `maxFiles` / `maxTotalSizeInBytes` server-side.
+- `validateFilters()` re-checks hidden files and `mimeTypeDenyPatterns` server-side.
+- **These checks are NOT a security control.** Documents are created by the client through the plain REST API, so a client that never calls `FolderDrop.ResolveTypes` bypasses all of them. Never describe them as anti-tampering. Real enforcement needs an `aboutToCreate` listener.
+
+Service exposes `isFilterHiddenFiles()`, `getMimeTypeDenyPatterns()`, `isMimeTypeDenied(String)` for reuse.
+
+### Import Done Event
+
+After every drop (success, partial, or aborted), the server fires the `folderDropImportDone` event (constant `FolderDropService.EVENT_IMPORT_DONE`) via the `FolderDrop.NotifyDone` operation. Event context properties:
+- `status` — `"success"`, `"partial"`, `"failed"`, or `"aborted"`
+- `parentId` — UUID of the destination container
+- `droppedFolderCount`, `droppedFileCount` — what the user dropped
+- `createdCount` — what was actually created
+- `failedItem`, `failedMessage` — populated when status != success
+
+A test listener (`TestFolderDropListener`) is registered through `test-listener.xml` to verify the contract.
+
+### Stop / Rollback Flow (client + server)
+
+While uploading, a **Stop upload** button is shown. It is implemented as a pause-then-confirm flow on top of the existing per-item promise chain:
+
+- `FolderDropCommonBehavior._onStopClicked()` sets `_stopRequested = true` and opens a confirmation modal.
+- Each per-item step in `_uploadFiles()` (default element only), `_createFolders()` and `_importFiles()` starts with `return self._awaitResume()`. That helper resolves immediately if no stop was requested, otherwise returns a Promise that the modal handlers resolve (Resume) or reject with the `_STOP_SENTINEL` (`__FOLDER_DROP_STOP__`).
+- `_startUpload()`'s `.catch()` detects the sentinel: it skips the error UI, optionally calls `_rollbackImport()`, then `_deleteBatch()` and `_notifyDone('aborted', null, 'kept'|'rolled-back')`.
+- **Top-level UUIDs** (folders and files whose `relativePath` has no `/`) are accumulated in `_topLevelCreatedIds` during `_createFolders` and `_importFiles`. Only those are sent to the server for rollback — Nuxeo cascades the deletion to children.
+- **`_stopDecision` (`null` | `'keep'` | `'rollback'`) is the key to correctness.** The user can confirm the modal while an item is still in flight, i.e. when NO `_awaitResume()` promise is pending and there is therefore nothing to reject. `_confirmStop()` records the decision so the next `_awaitResume()` rejects immediately. Without it the dialog hangs forever (modal, ESC disabled, Close disabled). Never make `_onConfirmStop*` rely solely on `_stopReject` being set.
+- **S3 element implements `_abortInFlightUpload()`** (called by `_confirmStop()`), which calls `Nuxeo.UploaderBehavior.cancelBatch()` and rejects `_uploadReject` with the sentinel. It no longer overrides `_onConfirmStopKeep` / `_onConfirmStopDelete`.
+
+Server side, `FolderDrop.RollbackImport` performs a **hard delete** (`CoreSession.removeDocuments`, NOT trash). It validates that every passed UUID is a direct child of `parentId` so a tampered client can't ask the server to delete unrelated documents the user can otherwise remove.
+
+### Import Flow (Client-Side)
+
+1. Drop folder(s) onto drop zone in dialog
+2. JS reads tree recursively via `webkitGetAsEntry()` + `readEntries()`
+3. Files uploaded to a single batch (method depends on which element is active)
+4. `FolderDrop.ResolveTypes` operation called with tree JSON
+5. Folders created top-down via REST API
+6. Files imported via FileManager.Import (default) or explicit creation (with callback)
+
+### Callback Chain Contract
+
+- **Input**: parent document (DocumentModel)
+- **Parameters** (snake_case — these are the actual constants in `FolderDropService.java`): `name` (String), `is_folder` (boolean), `mime_type` (String), `size` (long), `relative_path` (String)
+- **Must set**: context variable `FolderDrop_Result` = JSON string `{"docType": "MyType"}`
+- If the chain does not set `FolderDrop_Result`, or sets it without a `docType`, the server falls back to its built-in defaults ("Folder" / FileManager.Import).
+
+### Extension Point
+
+```xml
+<extension target="nuxeo.labs.folderdrop.FolderDropService" point="configuration">
+  <configuration>
+    <callbackChain>myChainId</callbackChain>
+    <filterHiddenFiles>true</filterHiddenFiles>
+    <mimeTypeDenyPatterns>application/x-msdownload,application/x-executable</mimeTypeDenyPatterns>
+  </configuration>
+</extension>
+```
+
+All three sub-elements are optional and **contributions are merged in registration order** (`FolderDropDescriptor.merge()`): an omitted element keeps the previously contributed value. A contribution that only sets `<callbackChain>` must NOT reset the filters — that regression is covered by `testCallbackChainContributionKeepsDenyPatterns`.
+
+When no contribution provides `filterHiddenFiles` / `mimeTypeDenyPatterns`, the service reads the matching `org.nuxeo.web.ui.folderDrop.*` property from `ConfigurationService` — the exact same source the client reads. There is deliberately no default contribution in `folderdrop-service.xml`, and no `${...}` substitution (that resolves against nuxeo.conf only, which desynchronises client and server).
+
+### Runtime Properties (`folderdrop-properties.xml`)
+
+Four `nuxeo.conf`-overridable properties drive client-side guardrails:
+
+| Property | Default | Purpose |
+|---|---|---|
+| `org.nuxeo.web.ui.folderDrop.maxFiles` | `500` | Reject the drop if it contains more files |
+| `org.nuxeo.web.ui.folderDrop.maxTotalSizeInBytes` | `2147483648` (2 GB) | Reject the drop if total bytes exceed |
+| `org.nuxeo.web.ui.folderDrop.mimeTypeDenyPatterns` | (empty) | Comma-separated regex patterns, mirrors the service config |
+| `org.nuxeo.web.ui.folderDrop.filterHiddenFiles` | `true` | Silently drop dotfiles client-side |
+| `org.nuxeo.web.ui.folderDrop.uploadProvider` | `auto` | `server` \| `s3` \| `auto`. `auto` reads `Nuxeo.UI.config.s3.useDirectUpload` synchronously (same flag the Web UI S3 addon uses) and picks the matching element. |
+| `org.nuxeo.folderDrop.rollbackMaxAgeInSeconds` | `3600` | Server-side only. Max age of a doc `FolderDrop.RollbackImport` will hard-delete |
+| `org.nuxeo.folderDrop.enforceFiltersOnCreate` | `false` | Server-side only. Enables the global `aboutToCreate` enforcement listener |
+
+Client reads them via `nuxeo-web-ui` config; the server reads the SAME `ConfigurationService` properties, so the two can never disagree. `validateLimits()` / `validateFilters()` re-check them in `FolderDrop.ResolveTypes`.
+
+## OSGI-INF Registration
+
+The `MANIFEST.MF` `Nuxeo-Component` line must list all XML files. Per Nuxeo convention (and the JAR spec), use the multi-line form with a **single leading space** on each continuation line, and ensure the file ends with a **trailing newline** (otherwise the last header is silently ignored):
+
+```
+Nuxeo-Component: OSGI-INF/folderdrop-service.xml,
+ OSGI-INF/folderdrop-operations.xml,
+ OSGI-INF/folderdrop-contrib.xml,
+ OSGI-INF/folderdrop-properties.xml
+```
+If you add a new XML contribution, you **must** add it to both `MANIFEST.MF` and the corresponding OSGI-INF directory.
+
+If you add a new automation operation Java class, register it in `OSGI-INF/folderdrop-operations.xml`. Currently registered: `FolderDropResolveTypesOp`, `FolderDropNotifyDoneOp`, `FolderDropRollbackImportOp`.
+
+## Security Model
+
+- `FolderDrop.ResolveTypes` requires `ADD_CHILDREN` on the parent.
+- `FolderDrop.NotifyDone` requires `ADD_CHILDREN` on the parent and validates `status` against `FolderDropNotifyDoneOp.VALID_STATUSES`.
+- `FolderDrop.RollbackImport` hard-deletes (no trash). Every id must be a direct child of `parentId`, created by the caller, and younger than `org.nuxeo.folderDrop.rollbackMaxAgeInSeconds` (default 3600). Deletion is chunked (`DELETE_CHUNK_SIZE`).
+- `FolderDropEnforcementListener` (`OSGI-INF/folderdrop-listeners.xml`) is the ONLY real enforcement point. It is registered but inert unless `org.nuxeo.folderDrop.enforceFiltersOnCreate=true`, and it is **global** once enabled (aboutToCreate says nothing about which feature triggered the creation). To abort a creation from an inline listener you MUST call `event.markRollBack(msg, error)` **and** `event.markBubbleException()` before throwing — `EventServiceImpl.fireEvent` swallows RuntimeExceptions otherwise.
+
+## Code Style
+
+- Java: All dependencies `<scope>provided</scope>` except test deps.
+- Web UI: Polymer 2 hybrid syntax (Nuxeo Web UI LTS 2025).
+- Web UI JS comments: Use `/* ... */` only for chapter/topic separators. For comments of 3 lines or less, use `//` on each line. For 4+ lines, use `/* ... */`.
+- i18n: Always provide both `messages.json` and `messages-fr.json`. `deployment-fragment.xml` appends `messages.json` and `messages-fr.json` to the Web UI files of the same name, **and additionally appends `messages-fr.json` into `messages-fr-FR.json`** — that third line is deliberate, see Key Pitfalls.
+
+## Key Pitfalls
+
+- `deployment-fragment.xml` must APPEND i18n files, never overwrite — and it **must keep appending to `messages-fr-FR.json`**. Do not "simplify" that line away; removing it is a regression that has already been made once.
+  - Web UI's own `deployment-fragment.xml` (in `nuxeo-web-ui-<version>.jar`) copies `messages-fr.json` to `messages-fr-FR.json` and `messages-fr-CA.json` — a fallback for region-qualified locales — and that copy runs **before** our appends (ordering guaranteed by `<require>org.nuxeo.web.ui</require>`). So a plugin that only appends to `messages-fr.json` leaves `fr-FR` browsers, the default in France, showing its own labels as raw i18n keys.
+  - `AppendCommand` JSON-merges when the destination exists and is non-empty, which is always the case here. It only does a raw byte append (and creates the file) when the destination is missing — that is what makes appending to a locale Web UI does *not* ship dangerous. `fr-FR` is shipped, so appending to it is safe.
+  - `XHRLocaleResolver` loads exactly ONE locale file and falls back to `messages.json` only on HTTP 404. There is **no per-key fallback**: a key absent from the loaded file renders as the key itself.
+  - `messages-fr-CA.json` is deliberately not covered (decision taken 2026-09; only `en` and `fr` are maintained).
+- `webkitGetAsEntry()` API requires calling `readEntries()` in a loop until it returns an empty array (batched reading).
+- Use `X-Batch-No-Drop: true` header when importing multiple files from the same batch (default element only — the S3 element doesn't need it because the upload is already complete before import).
+- Folders must be created top-down (parent before child) sequentially.
+- **Default element (`nuxeo-labs-folder-drop`)**: uses `this.$.nx.batchUpload()` directly (JS SDK Batch). `result.blob.fileIdx` maps 1:1 to position in `_fileObjects`. Sequential upload, proven and reliable.
+- **S3 element (`nuxeo-labs-folder-drop-s3`)**: uses `Nuxeo.UploaderBehavior` mixed in via `behaviors`. Requires `this.connection = this.$.nx` in `attached()`. Overrides `_uploadStarted`, `_uploadFinished`, `_uploadProgressUpdated` from UploaderBehavior to track progress and map `fileIdx` → `_items[].batchFileIndex`. The S3 provider assigns `file.index` sequentially, matching `_fileObjects` order.
+- **S3 empty mime type workaround**: The `webkitGetAsEntry()` API may not populate `file.type` for uncommon extensions (`.psd`, `.ai`, `.indd`, etc.). An empty `ContentType` causes a server-side NPE in `S3DirectBatchHandler.completeUpload()` (`getMimeType()` calls `Objects.requireNonNull`). The S3 element uses `Object.defineProperty(file, 'type', { value: 'application/octet-stream' })` to shadow the read-only `File.type` before uploading. This is safe because `FileManager.Import` selects the importer based on the **filename extension**, not the blob mime type, and Nuxeo's `MimetypeRegistry` re-detects the correct mime type when persisting.
+- **S3 upload failure handling**: on `uploadInterrupted` the matching `_items` entry is flagged `uploadFailed = true`, and **`_resolveTypes()` filters those entries out before the server round-trip**. It must be done there: `_resolveTypes` rebuilds the payload from scratch, so any flag set on `_items` is absent from `resolvedItems` and a filter applied in `_importFiles` would be dead code.
+- **Never default `batchFileIndex`**: `_importFiles` throws when it is missing. Defaulting to `'0'` silently attaches another file's blob to the document.
+- **`fileIdx` type differs per provider**: the S3 provider passes a `number` (`file.index`), `DefaultUploadProvider` passes a `string` (`BatchBlob.fileIdx`, e.g. `'0'`). Always go through `_normalizeFileIdx()` before comparing with the numeric `item.fileIndex` or indexing `_fileObjects`; send the provider's raw value to the server.
+- **Polymer boolean attributes**: `display` is controlled by attribute presence. `<element display>` = true, `<element>` = false. Never use `display="false"` — that sets it to the string `"false"` which is truthy.
+- **Stop / Rollback**: Both element templates must declare `<nuxeo-operation id="rollbackImportOp" op="FolderDrop.RollbackImport">` and the stop confirmation modal markup. Adding a new per-item async step in `FolderDropCommonBehavior` (e.g. another phase between upload and creation) requires prefixing each iteration with `return self._awaitResume()` so Stop keeps working in that phase. The `_rollingBack` flag drives the spinner shown while server-side rollback is in flight; `_stopShouldRollback` carries the user's modal choice (keep vs delete) into `_startUpload`'s catch handler. All i18n keys must stay in sync between `messages.json` and `messages-fr.json` (36 keys today; check with a diff of the key sets, not by eye).
+
+## Version Info
+
+- Nuxeo parent: 2025.16
+- Plugin version: 2025.6.0-SNAPSHOT
+- Target platform: Nuxeo LTS 2025
+
+## Release Process
+
+Run the `nuxeo-release-plugin` command
