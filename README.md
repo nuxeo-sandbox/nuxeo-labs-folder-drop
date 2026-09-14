@@ -225,7 +225,10 @@ To add another language:
 3. Copy the full content of this plugin's `messages.json` (or `messages-fr.json`) as a starting point and translate every value. All keys are prefixed with `folderDrop.` so they are easy to spot. Careful: copy only the keys, not the opening and closing braces.
 4. Deploy your Studio project. Web UI picks up the new file automatically based on the user's browser locale.
 
-Keys must stay in sync across all language files — if a key is missing from `messages-XX.json`, Web UI falls back to the English value (or shows the raw key if the English file is also missing it).
+> [!IMPORTANT]
+> Web UI loads **exactly one** locale file, `messages-<locale>.json`, and only falls back to `messages.json` when that file returns HTTP 404. There is **no per-key fallback**: a key missing from the file that was loaded is displayed as the raw key itself (e.g. `folderDrop.dialog.title`). So every key you add must be present in the file matching the user's locale.
+
+Mind the region-qualified locales. A browser reporting `fr-FR` requests `messages-fr-FR.json`, not `messages-fr.json`. Web UI creates `messages-fr-FR.json` and `messages-fr-CA.json` by copying `messages-fr.json` at install time, which is why this plugin appends its French translations to **both** `messages-fr.json` and `messages-fr-FR.json`. If you add a language that has region-qualified variants in your user base, check which files Web UI actually serves before assuming the two-letter file is enough.
 
 ## Scope and Use Cases
 
