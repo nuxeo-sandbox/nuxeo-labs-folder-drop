@@ -17,19 +17,10 @@
       <include>web/nuxeo.war/ui/i18n/**</include>
     </unzip>
 
-    <!--
-      Append the translations.
-
-      IMPORTANT: only append to locale files that Nuxeo Web UI actually ships
-      (messages.json, messages-fr.json, ...). Never append to a locale file that
-      does not exist in the base Web UI: Nuxeo's <append> command CREATES the
-      destination when it is missing, and Web UI's XHRLocaleResolver loads exactly
-      one locale file, falling back to messages.json only on HTTP 404. Creating
-      e.g. messages-fr-FR.json with only this plugin's keys would make that request
-      return 200 and every other Web UI label would render as its raw i18n key.
-    -->
+    <!-- Append the translations to the existing Web UI ones -->
     <append from="${bundle.fileName}.tmp/web/nuxeo.war/ui/i18n/messages.json" to="nuxeo.war/ui/i18n/messages.json" addNewLine="true"/>
     <append from="${bundle.fileName}.tmp/web/nuxeo.war/ui/i18n/messages-fr.json" to="nuxeo.war/ui/i18n/messages-fr.json" addNewLine="true"/>
+    <append from="${bundle.fileName}.tmp/web/nuxeo.war/ui/i18n/messages-fr.json" to="nuxeo.war/ui/i18n/messages-fr-FR.json" addNewLine="true"/>
     <delete path="${bundle.fileName}.tmp"/>
 
   </install>
