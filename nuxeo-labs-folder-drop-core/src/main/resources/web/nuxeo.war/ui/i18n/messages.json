@@ -23,6 +23,7 @@
   "folderDrop.warning.oneDuplicate": "This item already exists at this location, see the warning below.",
   "folderDrop.warning.duplicates": "The following item(s) already exist at this location: {0}.",
   "folderDrop.warning.duplicates.hint": "New documents will be created with the same title, which may appear as duplicates.",
+  "folderDrop.warning.uploadFailed": "The following file(s) could not be uploaded and were skipped: {0}.",
   "folderDrop.dialog.stopUpload": "Stop upload",
   "folderDrop.dialog.stopping": "Stopping after the current item finishes...",
   "folderDrop.dialog.confirmStop.title": "Stop upload?",

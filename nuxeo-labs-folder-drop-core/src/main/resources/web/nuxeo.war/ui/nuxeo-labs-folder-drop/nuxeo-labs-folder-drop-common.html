@@ -165,6 +165,12 @@ Contributors:
         value: ''
       },
 
+      /** Optional second line displayed below _warningMessage (context-dependent hint) */
+      _warningHint: {
+        type: String,
+        value: ''
+      },
+
       _successMessage: {
         type: String,
         value: ''
@@ -210,6 +216,16 @@ Contributors:
       _stopRequested: {
         type: Boolean,
         value: false
+      },
+
+      /**
+       * The user's answer to the confirm modal: null (not answered yet), 'keep' or 'rollback'.
+       * Set as soon as the user confirms, even when no per-item step is waiting, so the next
+       * _awaitResume() can abort immediately instead of hanging on a closed modal.
+       */
+      _stopDecision: {
+        type: String,
+        value: null
       },
 
       /** Show the inline "Stopping after current item..." hint */
@@ -271,8 +287,11 @@ Contributors:
 
       var id = this._duplicateLinesIds[key];
       if (!id) {
-        // Must always start with a letter to be a valid querySelector
-        id = 'a-' + crypto.randomUUID();
+        // Must always start with a letter to be a valid querySelector.
+        // A local counter is enough (ids only need to be unique within this shadow root) and,
+        // unlike crypto.randomUUID(), it also works outside a secure context (plain HTTP).
+        this._duplicateIdSeq = (this._duplicateIdSeq || 0) + 1;
+        id = 'a-folder-drop-dup-' + this._duplicateIdSeq;
         this._duplicateLinesIds[key] = id;
       }
       return id;
@@ -347,15 +366,22 @@ Contributors:
     },
 
     /**
-     * Returns a Promise that resolves immediately if no stop was requested,
-     * otherwise waits for the user's choice in the confirmation modal:
-     *   - Resume  -> resolves
-     *   - Stop    -> rejects with the STOP sentinel (with optional rollback flag)
+     * Returns a Promise that resolves immediately if no stop was requested, otherwise:
+     *   - the user already confirmed (_stopDecision set) -> rejects right away
+     *   - the user has not answered the modal yet         -> waits for the answer
      * Insert one call at the start of every per-item async step.
+     *
+     * The _stopDecision check is what makes the flow safe when the user confirms while an
+     * item is still in flight: at that moment no _awaitResume() is pending, so there is no
+     * promise to reject and the decision has to be recorded instead. Without it, the next
+     * _awaitResume() would wait forever on a modal that is no longer displayed.
      */
     _awaitResume: function() {
       if (!this._stopRequested) {
         return Promise.resolve();
+      }
+      if (this._stopDecision) {
+        return Promise.reject(new Error(this._STOP_SENTINEL));
       }
       var self = this;
       // Modal is already shown by _onStopClicked; just wait for the user.
@@ -370,6 +396,8 @@ Contributors:
       this._showStopConfirm = false;
       this._showStoppingHint = false;
       this._stopRequested = false;
+      this._stopDecision = null;
+      this._stopShouldRollback = false;
       var resolve = this._stopResolve;
       this._stopResolve = null;
       this._stopReject = null;
@@ -380,14 +408,7 @@ Contributors:
 
     /** Confirm modal: user chose to stop and KEEP whatever was already created. */
     _onConfirmStopKeep: function() {
-      this._showStopConfirm = false;
-      this._stopShouldRollback = false;
-      var reject = this._stopReject;
-      this._stopResolve = null;
-      this._stopReject = null;
-      if (reject) {
-        reject(new Error(this._STOP_SENTINEL));
-      }
+      this._confirmStop('keep');
     },
 
     /**
@@ -396,15 +417,36 @@ Contributors:
      * (NOT trash). Nuxeo cascades to children automatically.
      */
     _onConfirmStopDelete: function() {
-      // Keep the modal open and switch it to a "deleting..." indeterminate state.
-      // _rollingBack is cleared by _rollbackImport() when the server call completes.
-      this._rollingBack = true;
-      this._stopShouldRollback = true;
+      this._confirmStop('rollback');
+    },
+
+    /**
+     * Records the user's decision ('keep' or 'rollback') and aborts the import chain.
+     * Safe in both situations:
+     *   - a per-item _awaitResume() is pending -> reject it now
+     *   - nothing is pending (the current item is still in flight) -> _stopDecision makes the
+     *     next _awaitResume() reject immediately
+     * Concrete elements may implement _abortInFlightUpload() to additionally tear down an
+     * upload that cannot be interrupted between items (the parallel S3 batch).
+     */
+    _confirmStop: function(decision) {
+      this._stopDecision = decision;
+      this._stopShouldRollback = decision === 'rollback';
+      if (decision === 'rollback') {
+        // Keep the modal open, switched to an indeterminate "deleting..." state.
+        // _rollingBack is cleared by _rollbackImport() when the server call completes.
+        this._rollingBack = true;
+      } else {
+        this._showStopConfirm = false;
+      }
       var reject = this._stopReject;
       this._stopResolve = null;
       this._stopReject = null;
       if (reject) {
         reject(new Error(this._STOP_SENTINEL));
+      }
+      if (typeof this._abortInFlightUpload === 'function') {
+        this._abortInFlightUpload();
       }
     },
 
@@ -471,8 +513,33 @@ Contributors:
       this._allNodes = [];
       this._collapsedPaths = {};
       this._treeSummary = '';
-      this._uploading = false;
       this._canUpload = false;
+      this._errorMessage = '';
+      this._warningMessage = '';
+      this._warningHint = '';
+      this._successMessage = '';
+      this._duplicateNames = {};
+      this._duplicateLinesIds = {};
+      this._duplicateIdSeq = 0;
+      this._readingTree = false;
+      this._configValid = true;
+      this._maxFiles = 500;
+      this._maxTotalSizeInBytes = 2147483648;
+      this._filterHiddenFiles = true;
+      this._denyPatterns = [];
+      this._resetRunState();
+      // Allow concrete elements to add their own reset logic
+      if (typeof this._resetUploader === 'function') {
+        this._resetUploader();
+      }
+    },
+
+    /**
+     * Resets everything that describes a single upload run. Called by _reset() (new dialog) and
+     * by _startUpload() (new run on an already-previewed tree), so the two can never drift.
+     */
+    _resetRunState: function() {
+      this._uploading = false;
       this._showUploadProgress = false;
       this._uploadProgressLabel = '';
       this._uploadProgressValue = 0;
@@ -485,29 +552,21 @@ Contributors:
       this._importProgressValue = 0;
       this._importProgressMax = 100;
       this._currentItemInfo = '';
-      this._errorMessage = '';
-      this._warningMessage = '';
-      this._duplicateNames = {};
-      this._duplicateLinesIds = {};
-      this._successMessage = '';
-      this._configValid = true;
-      this._maxFiles = 500;
-      this._maxTotalSizeInBytes = 2147483648;
-      this._filterHiddenFiles = true;
-      this._denyPatterns = [];
+      this._currentItemPath = '';
       this._batchId = null;
+      this._createdCount = 0;
+      this._droppedFolderCount = 0;
+      this._droppedFileCount = 0;
+      this._topLevelCreatedIds = [];
       this._stopRequested = false;
+      this._stopDecision = null;
       this._showStoppingHint = false;
       this._showStopConfirm = false;
+      this._stopShouldRollback = false;
       this._rollingBack = false;
       this._stoppedMessage = '';
       this._stopResolve = null;
       this._stopReject = null;
-      this._topLevelCreatedIds = [];
-      // Allow concrete elements to add their own reset logic
-      if (typeof this._resetUploader === 'function') {
-        this._resetUploader();
-      }
     },
 
     /* ===================================================================
@@ -588,8 +647,15 @@ Contributors:
         dropZone.classList.remove('dragover');
       }
 
+      // Reading the tree is asynchronous: refuse a second drop while one is in progress,
+      // otherwise the two runs interleave and corrupt _items / _fileObjects.
+      if (this._readingTree || this._uploading) {
+        return;
+      }
+
       this._errorMessage = '';
       this._warningMessage = '';
+      this._warningHint = '';
       this._successMessage = '';
 
       var dataTransfer = e.dataTransfer;
@@ -621,8 +687,20 @@ Contributors:
       }
 
       var self = this;
+      this._readingTree = true;
 
       this._readEntriesRecursively(entries).then(function(result) {
+        self._readingTree = false;
+
+        /*
+          Invalidate whatever the previous drop left behind BEFORE validating this one.
+          Not resetting _canUpload here used to let a user drop a valid folder (enabling
+          Upload), then drop an oversized one and upload it anyway despite the error.
+        */
+        self._canUpload = false;
+        self._hasTree = false;
+        self._duplicateNames = {};
+        self._duplicateLinesIds = {};
         self._items = result.items;
         self._fileObjects = result.files;
 
@@ -659,6 +737,8 @@ Contributors:
           self._canUpload = true;
         });
       }).catch(function(err) {
+        self._readingTree = false;
+        self._canUpload = false;
         console.error('[nuxeo-labs-folder-drop] Failed to read folder contents:', err);
         self._errorMessage = self.i18n('folderDrop.error.readFailed');
       });
@@ -725,6 +805,7 @@ Contributors:
             matchingTitles.forEach(function(t) { self._duplicateNames[t] = true; });
             self._warningMessage = self.i18n('folderDrop.warning.duplicates',
               matchingTitles.join(', '));
+            self._warningHint = self.i18n('folderDrop.warning.duplicates.hint');
           }
         }
       });
@@ -1013,18 +1094,9 @@ Contributors:
      */
     _startUpload: function() {
       this._canUpload = false;
-      this._uploading = true;
       this._errorMessage = '';
-      this._batchId = null;
-      this._createdCount = 0;
-      this._currentItemPath = '';
-      this._topLevelCreatedIds = [];
-      this._stopRequested = false;
-      this._showStoppingHint = false;
-      this._showStopConfirm = false;
-      this._stoppedMessage = '';
-      this._stopShouldRollback = false;
-      this._rollingBack = false;
+      this._resetRunState();
+      this._uploading = true;
 
       var self = this;
 
@@ -1063,13 +1135,18 @@ Contributors:
       }).then(function() {
         self._showImportProgress = false;
         self._uploading = false;
+        // The last item may have completed while the confirm modal was still open: make sure
+        // no stop leftover stays on screen.
+        self._showStopConfirm = false;
+        self._showStoppingHint = false;
+        self._rollingBack = false;
+        self._stopRequested = false;
+        self._stopDecision = null;
         self._successMessage = self.i18n('folderDrop.success');
         // Notify success (best-effort)
         self._notifyDone('success', null, null);
         // Clean up the batch
-        if (self._batchId) {
-          self._deleteBatch(self._batchId);
-        }
+        self._cleanUpBatch();
       }).catch(function(err) {
         var isStop = err && err.message === self._STOP_SENTINEL;
         if (!isStop) {
@@ -1091,9 +1168,7 @@ Contributors:
             }
             var keptCount = self._createdCount || 0;
             self._notifyDone('aborted', null, rolledBack ? 'rolled-back' : 'kept');
-            if (self._batchId) {
-              self._deleteBatch(self._batchId);
-            }
+            self._cleanUpBatch();
             // Surface a brief toast then close everything (confirm modal + main dialog).
             self.fire('notify', { message: self.i18n('folderDrop.stopped', keptCount.toString()) });
             self._finishStopAndClose(keptCount > 0 && !rolledBack);
@@ -1124,9 +1199,7 @@ Contributors:
           self._notifyDone(status, self._currentItemPath, failedMessage);
         });
         // Clean up the batch if it was created
-        if (self._batchId) {
-          self._deleteBatch(self._batchId);
-        }
+        self._cleanUpBatch();
       });
     },
 
@@ -1141,8 +1214,24 @@ Contributors:
     _resolveTypes: function(batchId) {
       var self = this;
 
+      /*
+        Files whose upload failed must never reach the import phase. They have no
+        batchFileIndex, so importing them would attach a different file's blob. Drop them
+        here, before the server round-trip, because the server response only carries the
+        fields listed below plus docType -- any flag set on _items would be lost.
+      */
+      var failed = this._items.filter(function(item) { return !item.isFolder && item.uploadFailed; });
+      if (failed.length > 0) {
+        var failedNames = failed.map(function(item) { return item.relativePath; });
+        console.warn('[nuxeo-labs-folder-drop] Skipping files whose upload failed:', failedNames);
+        this._warningMessage = this.i18n('folderDrop.warning.uploadFailed', failedNames.join(', '));
+        this._warningHint = '';
+      }
+
       // Build the tree JSON (strip fileIndex, keep batchFileIndex)
-      var treeItems = this._items.map(function(item) {
+      var treeItems = this._items.filter(function(item) {
+        return !item.uploadFailed;
+      }).map(function(item) {
         var obj = {
           name: item.name,
           relativePath: item.relativePath,
@@ -1258,6 +1347,7 @@ Contributors:
      */
     _importFiles: function(resolvedItems, batchId, pathToId) {
       var self = this;
+      // Belt and braces: files whose upload failed are already removed in _resolveTypes.
       var files = resolvedItems.filter(function(item) { return !item.isFolder && !item.uploadFailed; });
       var folders = resolvedItems.filter(function(item) { return item.isFolder; });
       var totalDocs = folders.length + files.length;
@@ -1278,8 +1368,18 @@ Contributors:
           self._currentItemInfo = file.name + ' (' + self.formatSize(file.size) + ')';
           var parentRelPath = self._getParentRelativePath(file.relativePath);
           var parentId = pathToId[parentRelPath];
-          var fileIdx = file.batchFileIndex !== undefined ? file.batchFileIndex : '0';
+          var fileIdx = file.batchFileIndex;
           var isTopLevel = file.relativePath.indexOf('/') === -1;
+
+          /*
+            Never fall back to a default index. A missing batchFileIndex means the blob was
+            not uploaded (or the index was not mapped back), and defaulting to 0 would
+            silently create this document with another file's content. Fail loudly instead.
+          */
+          if (fileIdx === undefined || fileIdx === null || fileIdx === '') {
+            throw new Error('No batch file index for "' + file.relativePath +
+              '": refusing to import it, as this would attach another file\'s content.');
+          }
 
           var promise;
           if (file.docType) {
@@ -1374,15 +1474,28 @@ Contributors:
     },
 
     /**
+     * Deletes the batch created by this run, if any.
+     * Uses _s3BatchId as a fallback: when the S3 batch is hard-cancelled the upload promise
+     * rejects, so _batchId was never assigned, but the batch does exist server-side.
+     */
+    _cleanUpBatch: function() {
+      var batchId = this._batchId || this._s3BatchId;
+      if (batchId) {
+        this._deleteBatch(batchId);
+      this._batchId = null;
+      this._s3BatchId = null;
+        this._s3BatchId = null;
+      }
+    },
+
+    /**
      * Deletes a batch to clean up uploaded files on error.
      */
     _deleteBatch: function(batchId) {
-      this.$.nx.request().then(function(request) {
-        request.path('/upload/' + batchId)
-          .delete()
-          .catch(function(e) {
-            console.warn('[nuxeo-labs-folder-drop] Failed to clean up batch:', e);
-          });
+      return this.$.nx.request().then(function(request) {
+        return request.path('/upload/' + batchId).delete();
+      }).catch(function(e) {
+        console.warn('[nuxeo-labs-folder-drop] Failed to clean up batch:', e);
       });
     },
 

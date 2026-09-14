@@ -62,15 +62,25 @@ Contributors:
         var config = Nuxeo.UI && Nuxeo.UI.config;
         var mode = (config && config.get) ? config.get('folderDrop.uploadProvider', 'auto') : 'auto';
         mode = (mode || 'auto').toString().toLowerCase();
+        // Same flag the Web UI S3 addon checks to set its default upload provider.
+        var s3Enabled = (config && config.get) ? config.get('s3.useDirectUpload', false) : false;
 
         if (mode === 's3') {
+          if (!s3Enabled) {
+            console.warn('[nuxeo-labs-folder-drop] org.nuxeo.web.ui.folderDrop.uploadProvider is "s3" ' +
+              'but s3.useDirectUpload is not enabled, so the S3 upload provider is not registered as ' +
+              'the default one. Rendering nuxeo-labs-folder-drop-s3 anyway, as explicitly requested.');
+          }
           this._useS3 = true;
         } else if (mode === 'server') {
           this._useServer = true;
         } else {
+          if (mode !== 'auto') {
+            console.warn('[nuxeo-labs-folder-drop] Unknown uploadProvider value "' + mode +
+              '"; falling back to "auto".');
+          }
           // auto: mirror the same flag the Web UI S3 addon checks
-          var s3 = (config && config.get) ? config.get('s3.useDirectUpload', false) : false;
-          if (s3) {
+          if (s3Enabled) {
             this._useS3 = true;
           } else {
             this._useServer = true;

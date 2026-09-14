@@ -66,13 +66,13 @@ public interface FolderDropService {
      * The event is a {@code DocumentEventContext} on the parent document, with the following
      * context properties:
      * <ul>
-     *   <li>{@code status} — "success", "partial", or "failure"</li>
+     *   <li>{@code status} — "success", "partial", "failure", or "aborted"</li>
      *   <li>{@code parentId} — UUID of the parent document</li>
      *   <li>{@code droppedFolderCount} — number of folders in the dropped tree</li>
      *   <li>{@code droppedFileCount} — number of files in the dropped tree</li>
-     *   <li>{@code createdCount} — number of documents actually created</li>
-     *   <li>{@code failedItem} — relative path of the item that failed (null on success)</li>
-     *   <li>{@code failedMessage} — server error message (null on success)</li>
+     *   <li>{@code createdCount} — number of documents actually created (0 when rolled back)</li>
+     *   <li>{@code failedItem} — relative path of the item that failed (null on success/aborted)</li>
+     *   <li>{@code failedMessage} — server error message; for "aborted", "kept" or "rolled-back"</li>
      * </ul>
      *
      * @since 2025.1
@@ -91,13 +91,20 @@ public interface FolderDropService {
 
     /**
      * Returns true if hidden files (names starting with '.') should be filtered.
-     * Default is true.
+     * <p>
+     * Resolution order: the {@code filterHiddenFiles} element of the {@code configuration} extension
+     * point when contributed, otherwise the {@code org.nuxeo.web.ui.folderDrop.filterHiddenFiles}
+     * configuration property (which is also what the Web UI client reads). Default is true.
      */
     boolean isFilterHiddenFiles();
 
     /**
      * Returns the list of MIME type deny patterns (regex strings).
-     * Returns an empty list if none are configured.
+     * <p>
+     * Resolution order: the {@code mimeTypeDenyPatterns} element of the {@code configuration}
+     * extension point when contributed, otherwise the
+     * {@code org.nuxeo.web.ui.folderDrop.mimeTypeDenyPatterns} configuration property. Returns an
+     * empty list if none are configured.
      */
     List<String> getMimeTypeDenyPatterns();
 
@@ -108,6 +115,22 @@ public interface FolderDropService {
      * @return true if the MIME type is denied
      */
     boolean isMimeTypeDenied(String mimeType);
+
+    /**
+     * Returns the maximum number of files accepted in a single drop, read from
+     * {@code org.nuxeo.web.ui.folderDrop.maxFiles}. A value &lt;= 0 disables the check.
+     *
+     * @since 2025.6
+     */
+    int getMaxFiles();
+
+    /**
+     * Returns the maximum cumulated size, in bytes, accepted in a single drop, read from
+     * {@code org.nuxeo.web.ui.folderDrop.maxTotalSizeInBytes}. A value &lt;= 0 disables the check.
+     *
+     * @since 2025.6
+     */
+    long getMaxTotalSizeInBytes();
 
     /**
      * Resolves document types for a tree of items.
@@ -125,10 +148,15 @@ public interface FolderDropService {
      * For default behavior (no callback): folders get "Folder", files get null.
      * With a callback chain: the chain determines the docType for each item.
      * <p>
-     * Before resolving types, the method validates items against the configured
-     * file filters (hidden files, MIME type deny patterns). If any denied items
-     * are found, a {@link org.nuxeo.ecm.core.api.NuxeoException} is thrown with
-     * details about the rejected files, as they should have been filtered client-side.
+     * Before resolving types, the method enforces the {@code maxFiles} /
+     * {@code maxTotalSizeInBytes} limits and validates items against the configured
+     * file filters (hidden files, MIME type deny patterns). Any violation raises a
+     * {@link org.nuxeo.ecm.core.api.NuxeoException}.
+     * <p>
+     * These checks are a convenience and a guard against accidents, <b>not</b> a security
+     * control: document creation itself is performed by the client through the standard
+     * REST API, so a client that never calls this operation is not subject to them. Real
+     * enforcement requires a core event listener on document creation.
      *
      * @param session the core session
      * @param treeJson the JSON array of items to resolve

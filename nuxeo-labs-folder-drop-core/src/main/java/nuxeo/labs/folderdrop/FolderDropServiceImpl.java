@@ -25,6 +25,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -38,10 +39,11 @@ import org.nuxeo.ecm.core.api.CoreSession;
 import org.nuxeo.ecm.core.api.NuxeoException;
 import org.nuxeo.ecm.core.api.PathRef;
 import org.nuxeo.runtime.api.Framework;
+import org.nuxeo.runtime.model.ComponentContext;
 import org.nuxeo.runtime.model.ComponentInstance;
 import org.nuxeo.runtime.model.DefaultComponent;
+import org.nuxeo.runtime.services.config.ConfigurationService;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -51,6 +53,12 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  * <p>
  * Registers an extension point "configuration" that accepts a {@link FolderDropDescriptor}
  * with an optional callbackChain, mimeTypeDenyPatterns, and filterHiddenFiles.
+ * <p>
+ * Contributions are <b>merged</b> in registration order: a contribution that omits an element leaves
+ * the previously contributed value untouched. When no contribution provides a filter setting, the
+ * value is read from the corresponding {@code org.nuxeo.web.ui.folderDrop.*} configuration property,
+ * which is the very same source the Web UI client reads — this guarantees that client and server can
+ * never disagree on the filters.
  *
  * @since 2025.1
  */
@@ -60,89 +68,204 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
 
     public static final String EXT_POINT = "configuration";
 
+    /** Configuration property mirroring {@link FolderDropDescriptor#getMimeTypeDenyPatterns()}. */
+    public static final String PROP_MIME_TYPE_DENY_PATTERNS = "org.nuxeo.web.ui.folderDrop.mimeTypeDenyPatterns";
+
+    /** Configuration property mirroring {@link FolderDropDescriptor#isFilterHiddenFilesOrNull()}. */
+    public static final String PROP_FILTER_HIDDEN_FILES = "org.nuxeo.web.ui.folderDrop.filterHiddenFiles";
+
+    /** Configuration property: maximum number of files accepted in a single drop. */
+    public static final String PROP_MAX_FILES = "org.nuxeo.web.ui.folderDrop.maxFiles";
+
+    /** Configuration property: maximum cumulated size, in bytes, accepted in a single drop. */
+    public static final String PROP_MAX_TOTAL_SIZE = "org.nuxeo.web.ui.folderDrop.maxTotalSizeInBytes";
+
+    public static final int DEFAULT_MAX_FILES = 500;
+
+    public static final long DEFAULT_MAX_TOTAL_SIZE = 2147483648L;
+
     protected static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
-    protected static final int MAX_ITEMS = 10000;
+    /**
+     * Absolute ceiling on the number of items accepted in a single drop, whatever {@link #PROP_MAX_FILES}
+     * says. Folders are counted too, and a callback chain runs once per item inside a single
+     * transaction, so this must stay within what one request can absorb.
+     */
+    protected static final int MAX_ITEMS = 5000;
 
-    protected FolderDropDescriptor descriptor;
+    /**
+     * Ceiling on the size of the tree JSON payload, checked before parsing it. 4 MB is roughly 10x what
+     * {@link #MAX_ITEMS} items of realistic path length need.
+     */
+    protected static final int MAX_TREE_JSON_LENGTH = 4 * 1024 * 1024;
 
-    /** Compiled deny patterns, built on registration and cached. */
-    protected List<Pattern> compiledDenyPatterns;
+    /** Contributions in registration order; the effective descriptor is the merge of all of them. */
+    protected final List<FolderDropDescriptor> contributions = new ArrayList<>();
 
-    /** Raw deny pattern strings, parsed from the descriptor. */
-    protected List<String> denyPatternStrings;
+    /** Merge of all registered contributions. Null when nothing was contributed. */
+    protected volatile FolderDropDescriptor descriptor;
+
+    /**
+     * Deny pattern source string the caches below were built from. Null only before the first
+     * compilation: {@link #resolveDenyPatternSource()} never returns null.
+     */
+    protected volatile String cachedPatternSource;
+
+    /** Compiled deny patterns, derived from the effective configuration and cached. */
+    protected volatile List<Pattern> compiledDenyPatterns = List.of();
+
+    /** Raw deny pattern strings, derived from the effective configuration and cached. */
+    protected volatile List<String> denyPatternStrings = List.of();
 
     @Override
     public void registerContribution(Object contribution, String extensionPoint, ComponentInstance contributor) {
-        if (EXT_POINT.equals(extensionPoint)) {
-            descriptor = (FolderDropDescriptor) contribution;
-            // Parse and validate deny patterns at startup
-            compiledDenyPatterns = new ArrayList<>();
-            denyPatternStrings = new ArrayList<>();
-            var rawPatterns = descriptor.getMimeTypeDenyPatterns();
-            if (StringUtils.isNotBlank(rawPatterns)) {
-                var parts = rawPatterns.split(",");
-                for (var part : parts) {
-                    var trimmed = part.trim();
-                    if (StringUtils.isNotBlank(trimmed)) {
-                        try {
-                            compiledDenyPatterns.add(Pattern.compile(trimmed));
-                            denyPatternStrings.add(trimmed);
-                        } catch (PatternSyntaxException e) {
-                            throw new NuxeoException(
-                                    "Invalid MIME type deny pattern '%s': %s".formatted(trimmed, e.getMessage()), e);
-                        }
-                    }
-                }
-            }
-            log.info("FolderDrop configuration registered: callbackChain='{}', filterHiddenFiles={}, denyPatterns={}",
-                    descriptor.getCallbackChain(), descriptor.isFilterHiddenFiles(), denyPatternStrings);
+        if (EXT_POINT.equals(extensionPoint) && contribution instanceof FolderDropDescriptor contrib) {
+            contributions.add(contrib);
+            recomputeEffectiveDescriptor();
         }
+    }
+
+    @Override
+    public void unregisterContribution(Object contribution, String extensionPoint, ComponentInstance contributor) {
+        if (EXT_POINT.equals(extensionPoint) && contribution instanceof FolderDropDescriptor contrib) {
+            contributions.remove(contrib);
+            recomputeEffectiveDescriptor();
+        }
+    }
+
+    @Override
+    public void start(ComponentContext context) {
+        super.start(context);
+        // Fail fast on an invalid deny pattern rather than at the first drop.
+        ensurePatterns();
+        log.info("FolderDrop configuration: callbackChain='{}', filterHiddenFiles={}, denyPatterns={}",
+                getCallbackChain(), isFilterHiddenFiles(), denyPatternStrings);
+    }
+
+    /**
+     * Rebuilds {@link #descriptor} by merging every registered contribution in order. A contribution
+     * that omits an element leaves the value contributed before it untouched.
+     */
+    protected void recomputeEffectiveDescriptor() {
+        if (contributions.isEmpty()) {
+            descriptor = null;
+        } else {
+            var merged = new FolderDropDescriptor();
+            for (var contrib : contributions) {
+                merged.merge(contrib);
+            }
+            descriptor = merged;
+        }
+    }
+
+    protected ConfigurationService getConfigurationService() {
+        return Framework.getService(ConfigurationService.class);
     }
 
     @Override
     public boolean hasCallbackChain() {
-        return descriptor != null && StringUtils.isNotBlank(descriptor.getCallbackChain());
+        var current = descriptor;
+        return current != null && StringUtils.isNotBlank(current.getCallbackChain());
     }
 
     @Override
     public String getCallbackChain() {
-        return descriptor != null ? descriptor.getCallbackChain() : null;
+        var current = descriptor;
+        return current != null ? current.getCallbackChain() : null;
     }
 
     @Override
     public boolean isFilterHiddenFiles() {
-        return descriptor == null || descriptor.isFilterHiddenFiles();
+        var current = descriptor;
+        if (current != null) {
+            var contributed = current.isFilterHiddenFilesOrNull();
+            if (contributed != null) {
+                return contributed;
+            }
+        }
+        // Not contributed: use the very same property the Web UI client reads.
+        return getConfigurationService().getBoolean(PROP_FILTER_HIDDEN_FILES).orElse(Boolean.TRUE);
+    }
+
+    /**
+     * Returns the raw, comma-separated deny pattern string in effect: the contributed value when the
+     * extension point provided one, the configuration property otherwise. Never returns null.
+     */
+    protected String resolveDenyPatternSource() {
+        var current = descriptor;
+        if (current != null && current.getMimeTypeDenyPatterns() != null) {
+            return current.getMimeTypeDenyPatterns();
+        }
+        return getConfigurationService().getString(PROP_MIME_TYPE_DENY_PATTERNS, "");
+    }
+
+    /**
+     * Compiles the deny patterns if the effective source string changed since the last compilation.
+     *
+     * @throws NuxeoException if one of the patterns is not a valid regular expression
+     */
+    protected synchronized void ensurePatterns() {
+        var source = resolveDenyPatternSource();
+        if (Objects.equals(source, cachedPatternSource)) {
+            return;
+        }
+        var compiled = new ArrayList<Pattern>();
+        var raw = new ArrayList<String>();
+        if (StringUtils.isNotBlank(source)) {
+            for (var part : source.split(",")) {
+                var trimmed = part.trim();
+                if (StringUtils.isNotBlank(trimmed)) {
+                    try {
+                        compiled.add(Pattern.compile(trimmed));
+                        raw.add(trimmed);
+                    } catch (PatternSyntaxException e) {
+                        throw new NuxeoException(
+                                "Invalid MIME type deny pattern '%s': %s".formatted(trimmed, e.getMessage()), e);
+                    }
+                }
+            }
+        }
+        compiledDenyPatterns = List.copyOf(compiled);
+        denyPatternStrings = List.copyOf(raw);
+        cachedPatternSource = source;
     }
 
     @Override
     public List<String> getMimeTypeDenyPatterns() {
-        return denyPatternStrings != null ? Collections.unmodifiableList(denyPatternStrings)
-                : Collections.emptyList();
+        ensurePatterns();
+        return Collections.unmodifiableList(denyPatternStrings);
     }
 
     @Override
     public boolean isMimeTypeDenied(String mimeType) {
-        if (StringUtils.isBlank(mimeType) || compiledDenyPatterns == null || compiledDenyPatterns.isEmpty()) {
+        if (StringUtils.isBlank(mimeType)) {
             return false;
         }
+        ensurePatterns();
         for (var pattern : compiledDenyPatterns) {
-            try {
-                if (pattern.matcher(mimeType).matches()) {
-                    return true;
-                }
-            } catch (Exception e) {
-                throw new NuxeoException(
-                        "Error evaluating MIME type deny pattern '%s' against MIME type '%s'".formatted(
-                                pattern.pattern(), mimeType),
-                        e);
+            if (pattern.matcher(mimeType).matches()) {
+                return true;
             }
         }
         return false;
     }
 
     @Override
+    public int getMaxFiles() {
+        return getConfigurationService().getInteger(PROP_MAX_FILES, DEFAULT_MAX_FILES);
+    }
+
+    @Override
+    public long getMaxTotalSizeInBytes() {
+        return getConfigurationService().getLong(PROP_MAX_TOTAL_SIZE, DEFAULT_MAX_TOTAL_SIZE);
+    }
+
+    @Override
     public String resolveTypes(CoreSession session, String treeJson, String parentPath) {
+        if (treeJson != null && treeJson.length() > MAX_TREE_JSON_LENGTH) {
+            throw new NuxeoException("Tree JSON is too large (%d bytes). Maximum allowed is %d".formatted(
+                    treeJson.length(), MAX_TREE_JSON_LENGTH));
+        }
         try {
             var parsed = OBJECT_MAPPER.readTree(treeJson);
             if (!(parsed instanceof ArrayNode items)) {
@@ -154,7 +277,8 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
                         "Too many items in tree (%d). Maximum allowed is %d".formatted(items.size(), MAX_ITEMS));
             }
 
-            // Validate items against file filters before resolving types
+            // Re-check the drop limits and the file filters server-side.
+            validateLimits(items);
             validateFilters(items);
 
             if (!hasCallbackChain()) {
@@ -168,15 +292,56 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
     }
 
     /**
+     * Enforces the {@code maxFiles} and {@code maxTotalSizeInBytes} limits server-side.
+     * <p>
+     * The Web UI applies the same limits before uploading, but a client is free not to, so the limits
+     * must also be checked here to be worth anything.
+     *
+     * @since 2025.6
+     */
+    protected void validateLimits(ArrayNode items) {
+        var maxFiles = getMaxFiles();
+        var maxTotalSize = getMaxTotalSizeInBytes();
+
+        var fileCount = 0;
+        var totalSize = 0L;
+        for (int i = 0; i < items.size(); i++) {
+            var item = items.get(i);
+            if (!(item instanceof ObjectNode obj) || obj.path("isFolder").asBoolean(false)) {
+                continue;
+            }
+            fileCount++;
+            var size = obj.path("size").asLong(0);
+            if (size > 0) {
+                totalSize += size;
+            }
+        }
+
+        if (maxFiles > 0 && fileCount > maxFiles) {
+            throw new NuxeoException(
+                    "Too many files in the drop (%d). Maximum allowed is %d (%s)".formatted(fileCount, maxFiles,
+                            PROP_MAX_FILES));
+        }
+        if (maxTotalSize > 0 && totalSize > maxTotalSize) {
+            throw new NuxeoException(
+                    "Total size of the drop (%d bytes) exceeds the maximum allowed (%d bytes, %s)".formatted(totalSize,
+                            maxTotalSize, PROP_MAX_TOTAL_SIZE));
+        }
+    }
+
+    /**
      * Validates all items against configured file filters.
      * <p>
      * Throws a NuxeoException if any denied items are found, listing them with reasons.
-     * Items that reach the server despite being denied should have been filtered client-side,
-     * which may indicate client-side tampering.
+     * <p>
+     * Note that these filters are a convenience, not a security control: document creation itself is
+     * performed by the client through the standard REST API, so a client that does not call this
+     * operation is not affected by them. Real enforcement requires a core event listener.
      */
     protected void validateFilters(ArrayNode items) {
         var filterHidden = isFilterHiddenFiles();
-        var hasDenyPatterns = compiledDenyPatterns != null && !compiledDenyPatterns.isEmpty();
+        ensurePatterns();
+        var hasDenyPatterns = !compiledDenyPatterns.isEmpty();
 
         if (!filterHidden && !hasDenyPatterns) {
             return;
@@ -187,7 +352,7 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
         for (int i = 0; i < items.size(); i++) {
             var item = items.get(i);
             if (!(item instanceof ObjectNode obj)) {
-                continue;
+                throw new NuxeoException("Invalid tree item at index %d: expected a JSON object".formatted(i));
             }
             var name = obj.path("name").asText("");
             var isFolder = obj.path("isFolder").asBoolean(false);
@@ -207,9 +372,10 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
         }
 
         if (!rejectedItems.isEmpty()) {
-            throw new NuxeoException(
-                    "The following files should have been filtered client-side but were received by the server, "
-                            + "which may indicate client-side tampering. Rejected: " + rejectedItems);
+            throw new NuxeoException("The following items are rejected by the server-side FolderDrop filters: "
+                    + rejectedItems
+                    + ". If this is unexpected, check that '" + PROP_FILTER_HIDDEN_FILES + "' and '"
+                    + PROP_MIME_TYPE_DENY_PATTERNS + "' are configured consistently for the client and the server.");
         }
     }
 
@@ -240,7 +406,7 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
      * like {@code {"docType": "MyType"}}.
      */
     protected String resolveWithCallback(CoreSession session, ArrayNode items, String parentPath) {
-        var chainId = descriptor.getCallbackChain();
+        var chainId = getCallbackChain();
         var automationService = Framework.getService(AutomationService.class);
         var parentDoc = session.getDocument(new PathRef(parentPath));
 

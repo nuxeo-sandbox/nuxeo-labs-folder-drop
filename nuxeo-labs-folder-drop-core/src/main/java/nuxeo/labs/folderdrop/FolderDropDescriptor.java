@@ -26,6 +26,12 @@ import org.nuxeo.common.xmap.annotation.XObject;
 /**
  * Descriptor for the FolderDrop service configuration.
  * <p>
+ * Every element is optional. An element that is <b>absent</b> from a contribution leaves the value
+ * inherited from previously registered contributions (or, for the filter settings, from the
+ * {@code org.nuxeo.web.ui.folderDrop.*} configuration properties). An element that is <b>present but
+ * empty</b> explicitly resets the value. This is why the fields are exposed as nullable raw strings:
+ * {@code null} means "not contributed", {@code ""} means "contributed as empty".
+ * <p>
  * Example XML contribution:
  * <pre>
  * &lt;extension target="nuxeo.labs.folderdrop.FolderDropService" point="configuration"&gt;
@@ -60,12 +66,53 @@ public class FolderDropDescriptor {
     }
 
     /**
-     * Returns true if hidden files should be filtered (default: true).
+     * Returns the raw, possibly null {@code filterHiddenFiles} value. {@code null} means the element
+     * was not contributed at all.
+     *
+     * @since 2025.6
      */
-    public boolean isFilterHiddenFiles() {
+    public String getFilterHiddenFiles() {
+        return filterHiddenFiles;
+    }
+
+    /**
+     * Returns {@link Boolean#TRUE} / {@link Boolean#FALSE} when the element was contributed, or
+     * {@code null} when it was not contributed at all (so the caller can fall back to the
+     * configuration property).
+     * <p>
+     * A contributed but blank value is interpreted as {@code true}, which preserves the historical
+     * behavior.
+     *
+     * @since 2025.6
+     */
+    public Boolean isFilterHiddenFilesOrNull() {
+        if (filterHiddenFiles == null) {
+            return null;
+        }
         if (StringUtils.isBlank(filterHiddenFiles)) {
-            return true;
+            return Boolean.TRUE;
         }
         return !"false".equalsIgnoreCase(filterHiddenFiles.trim());
+    }
+
+    /**
+     * Merges {@code other} into this descriptor: every element {@code other} actually contributed
+     * (non-null) overrides the current value, the others are left untouched.
+     *
+     * @since 2025.6
+     */
+    public void merge(FolderDropDescriptor other) {
+        if (other == null) {
+            return;
+        }
+        if (other.callbackChain != null) {
+            callbackChain = other.callbackChain;
+        }
+        if (other.mimeTypeDenyPatterns != null) {
+            mimeTypeDenyPatterns = other.mimeTypeDenyPatterns;
+        }
+        if (other.filterHiddenFiles != null) {
+            filterHiddenFiles = other.filterHiddenFiles;
+        }
     }
 }

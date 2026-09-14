@@ -222,7 +222,7 @@ public class TestFolderDropService {
         } catch (NuxeoException e) {
             assertTrue(e.getMessage().contains("movie.mp4"));
             assertTrue(e.getMessage().contains("video/mp4"));
-            assertTrue(e.getMessage().contains("client-side tampering"));
+            assertTrue(e.getMessage().contains("server-side FolderDrop filters"));
         }
     }
 
@@ -245,7 +245,7 @@ public class TestFolderDropService {
         } catch (NuxeoException e) {
             assertTrue(e.getMessage().contains(".DS_Store"));
             assertTrue(e.getMessage().contains("hidden file/folder"));
-            assertTrue(e.getMessage().contains("client-side tampering"));
+            assertTrue(e.getMessage().contains("server-side FolderDrop filters"));
         }
     }
 
@@ -334,6 +334,92 @@ public class TestFolderDropService {
         var event = events.get(0);
         assertEquals("partial", event.get("status"));
         assertEquals(5, event.get("createdCount"));
+    }
+
+    // ==================== Contribution Merge Tests ====================
+
+    /**
+     * A contribution that only sets a callbackChain must not reset the deny patterns contributed
+     * before it. This used to silently drop the whole filter configuration.
+     */
+    @Test
+    @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core:test-deny-patterns.xml")
+    @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core:test-callback-chain.xml")
+    public void testCallbackChainContributionKeepsDenyPatterns() {
+        assertTrue(service.hasCallbackChain());
+        assertEquals("javascript.testFolderDropCallback", service.getCallbackChain());
+        // The deny patterns contributed by test-deny-patterns.xml must still be active
+        assertEquals(2, service.getMimeTypeDenyPatterns().size());
+        assertTrue(service.isMimeTypeDenied("video/mp4"));
+        assertTrue(service.isFilterHiddenFiles());
+    }
+
+    /**
+     * Symmetrically, a contribution that only disables the hidden-file filter must not reset a
+     * callback chain contributed before it.
+     */
+    @Test
+    @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core:test-callback-chain.xml")
+    @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core:test-no-hidden-filter.xml")
+    public void testFilterContributionKeepsCallbackChain() {
+        assertFalse(service.isFilterHiddenFiles());
+        assertTrue(service.hasCallbackChain());
+        assertEquals("javascript.testFolderDropCallback", service.getCallbackChain());
+    }
+
+    // ==================== Drop Limits Tests ====================
+
+    @Test
+    public void testMaxFilesDefaultComesFromConfigurationService() {
+        assertEquals(FolderDropServiceImpl.DEFAULT_MAX_FILES, service.getMaxFiles());
+        assertEquals(FolderDropServiceImpl.DEFAULT_MAX_TOTAL_SIZE, service.getMaxTotalSizeInBytes());
+    }
+
+    @Test
+    @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core:test-small-limits.xml")
+    public void testTooManyFilesIsRejected() {
+        assertEquals(2, service.getMaxFiles());
+        // TREE_JSON holds 3 files
+        try {
+            service.resolveTypes(session, TREE_JSON, testFolder.getPathAsString());
+            fail("Expected NuxeoException for too many files");
+        } catch (NuxeoException e) {
+            assertTrue(e.getMessage().contains("Too many files"));
+            assertTrue(e.getMessage().contains(FolderDropServiceImpl.PROP_MAX_FILES));
+        }
+    }
+
+    @Test
+    @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core:test-small-limits.xml")
+    public void testTotalSizeTooLargeIsRejected() {
+        assertEquals(1000L, service.getMaxTotalSizeInBytes());
+        // TREE_CLEAN holds a single 12345-byte file
+        try {
+            service.resolveTypes(session, TREE_CLEAN, testFolder.getPathAsString());
+            fail("Expected NuxeoException for a too large total size");
+        } catch (NuxeoException e) {
+            assertTrue(e.getMessage().contains("Total size of the drop"));
+            assertTrue(e.getMessage().contains(FolderDropServiceImpl.PROP_MAX_TOTAL_SIZE));
+        }
+    }
+
+    @Test
+    public void testTooManyItemsIsRejected() {
+        var sb = new StringBuilder("[");
+        for (int i = 0; i < FolderDropServiceImpl.MAX_ITEMS + 1; i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            sb.append("{\"name\":\"f").append(i).append("\",\"relativePath\":\"f").append(i).append(
+                    "\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0}");
+        }
+        sb.append(']');
+        try {
+            service.resolveTypes(session, sb.toString(), testFolder.getPathAsString());
+            fail("Expected NuxeoException for too many items");
+        } catch (NuxeoException e) {
+            assertTrue(e.getMessage().contains("Too many items in tree"));
+        }
     }
 
     // ==================== Callback Chain Error Propagation Tests ====================

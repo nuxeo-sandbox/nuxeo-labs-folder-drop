@@ -181,11 +181,13 @@ The plugin enforces limits on the number of files and total size that can be upl
 
 | Property | Default | Description |
 |---|---|---|
-| `org.nuxeo.web.ui.folderDrop.maxFiles` | `500` | Maximum number of files allowed per drop |
-| `org.nuxeo.web.ui.folderDrop.maxTotalSizeInBytes` | `2147483648` (2 GB) | Maximum total size in bytes allowed per drop |
+| `org.nuxeo.web.ui.folderDrop.maxFiles` | `500` | Maximum number of files allowed per drop (enforced client-side **and** server-side) |
+| `org.nuxeo.web.ui.folderDrop.maxTotalSizeInBytes` | `2147483648` (2 GB) | Maximum total size in bytes allowed per drop (enforced client-side **and** server-side) |
 | `org.nuxeo.web.ui.folderDrop.filterHiddenFiles` | `true` | Filter files/folders whose name starts with `.` (e.g., `.DS_Store`, `.git`) |
 | `org.nuxeo.web.ui.folderDrop.mimeTypeDenyPatterns` | *(empty)* | Comma-separated list of regex patterns to deny files by MIME type |
 | `org.nuxeo.web.ui.folderDrop.uploadProvider` | `auto` | `auto` \| `server` \| `s3`. Which upload element to display. `auto` reads `Nuxeo.UI.config.s3.useDirectUpload` and picks the matching element. See [Choosing Which Element Is Active](#choosing-which-element-is-active). |
+
+Whatever `maxFiles` allows, a single drop is additionally capped at **5 000 items** (folders + files): with a callback chain, one automation chain run happens per item inside a single transaction.
 
 Example `nuxeo.conf`:
 
@@ -197,7 +199,7 @@ org.nuxeo.web.ui.folderDrop.mimeTypeDenyPatterns=video/.*,application/x-executab
 org.nuxeo.web.ui.folderDrop.uploadProvider=auto
 ```
 
-These properties can also be overridden via an XML contribution to `org.nuxeo.runtime.ConfigurationService`.
+These properties can also be overridden via an XML contribution to `org.nuxeo.runtime.ConfigurationService`. Both the Web UI client and the server read them from there, so the two always agree.
 
 ### Server Resource Considerations (Non-S3 Mode)
 
@@ -257,23 +259,33 @@ Examples:
 
 ### Enforcement
 
-Filtering is enforced at **two levels**:
+Filtering and limits are applied at **two levels**:
 
-1. **Client-side**: Files matching deny patterns or hidden file rules are silently excluded during the folder scan, before upload. They do not appear in the tree preview and are not uploaded.
-2. **Server-side**: The server validates all received items against the same rules. If any denied file reaches the server (which should not happen unless the client was tampered with), the entire import is **rejected** with an explicit error message.
+1. **Client-side**: Files matching deny patterns or hidden file rules are silently excluded during the folder scan, before upload. They do not appear in the tree preview and are not uploaded. The `maxFiles` / `maxTotalSizeInBytes` limits disable the Upload button.
+2. **Server-side**: `FolderDrop.ResolveTypes` re-checks the same rules — hidden files, MIME deny patterns, `maxFiles` and `maxTotalSizeInBytes` — and rejects the whole import if any of them is violated.
+
+> [!IMPORTANT]
+> These checks are a **convenience and a guard against accidents, not a security control**. All document creation is performed by the browser through the standard Nuxeo REST API, so a client that simply never calls `FolderDrop.ResolveTypes` is not subject to them. If you need filtering that genuinely cannot be bypassed, implement a core event listener on document creation (`aboutToCreate`) — that is the only place Nuxeo can enforce it for every client.
+
+Client and server read the filter settings from the **same** source (the `org.nuxeo.web.ui.folderDrop.*` properties), so they can never disagree — unless you explicitly override a value through the `configuration` extension point below, which takes precedence server-side only.
 
 ### XML Configuration
 
-The filtering settings can also be configured via XML contribution, which supports `nuxeo.conf` variable substitution:
+The filtering settings can also be set through an XML contribution, which then takes precedence over the corresponding properties:
 
 ```xml
 <extension target="nuxeo.labs.folderdrop.FolderDropService" point="configuration">
   <configuration>
-    <mimeTypeDenyPatterns>${org.nuxeo.web.ui.folderDrop.mimeTypeDenyPatterns:=}</mimeTypeDenyPatterns>
-    <filterHiddenFiles>${org.nuxeo.web.ui.folderDrop.filterHiddenFiles:=true}</filterHiddenFiles>
+    <mimeTypeDenyPatterns>video/.*,application/x-executable</mimeTypeDenyPatterns>
+    <filterHiddenFiles>true</filterHiddenFiles>
   </configuration>
 </extension>
 ```
+
+> [!NOTE]
+> Because the client reads the `org.nuxeo.web.ui.folderDrop.*` properties and not this contribution, overriding a filter here makes the server stricter (or laxer) than the browser. Prefer `nuxeo.conf` / a `ConfigurationService` contribution unless you specifically need a server-only rule.
+
+Contributions to this extension point are **merged in registration order**: an element you omit keeps the value contributed before it. Setting only a `callbackChain` therefore leaves `mimeTypeDenyPatterns` and `filterHiddenFiles` untouched. To explicitly reset a value, contribute it empty (e.g. `<mimeTypeDenyPatterns></mimeTypeDenyPatterns>`).
 
 ## Callback Chain
 
@@ -395,6 +407,8 @@ If the chain does not set `FolderDrop_Result` for a specific item, the default a
 | Descriptor | `<callbackChain>chainId</callbackChain>` |
 | | `<mimeTypeDenyPatterns>regex1,regex2</mimeTypeDenyPatterns>` |
 | | `<filterHiddenFiles>true\|false</filterHiddenFiles>` |
+
+All three elements are optional and contributions are **merged**: an omitted element keeps the previously contributed value, and the two filter elements fall back to the matching `org.nuxeo.web.ui.folderDrop.*` property when no contribution provides them.
 
 ### Automation Operation: `FolderDrop.NotifyDone`
 

@@ -72,7 +72,7 @@ Contributors:
               </template>
               <iron-icon icon$="[[_lineIcon(line.isFolder)]]"></iron-icon>
               <template is="dom-if" if="[[line.isDuplicate]]">
-                <san id="[[_duplicateLineId(line)]]">⚠️</san>
+                <span id="[[_duplicateLineId(line)]]">⚠️</span>
                 <nuxeo-tooltip for="[[_duplicateLineId(line)]]">[[i18n('folderDrop.warning.oneDuplicate')]]</nuxeo-tooltip>
               </template>
               <span class="tree-line-name" style="[[_lineNameStyle(line.isDuplicate)]]">[[line.name]]</span>
@@ -88,7 +88,9 @@ Contributors:
       <template is="dom-if" if="[[_warningMessage]]">
         <div class="warning-message">
           <div>⚠️&nbsp;[[_warningMessage]]</div>
-          <div>[[i18n('folderDrop.warning.duplicates.hint')]]</div>
+          <template is="dom-if" if="[[_warningHint]]">
+            <div>[[_warningHint]]</div>
+          </template>
         </div>
         <hr>
       </template>

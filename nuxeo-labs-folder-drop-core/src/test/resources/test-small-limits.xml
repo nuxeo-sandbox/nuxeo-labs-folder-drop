@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component name="nuxeo.labs.folderdrop.test.smalllimits">
+
+  <require>nuxeo.labs.folderdrop.properties</require>
+
+  <!-- Lower the drop limits so they can be exercised with a small tree -->
+  <extension target="org.nuxeo.runtime.ConfigurationService" point="configuration">
+    <property name="org.nuxeo.web.ui.folderDrop.maxFiles">2</property>
+    <property name="org.nuxeo.web.ui.folderDrop.maxTotalSizeInBytes">1000</property>
+  </extension>
+
+</component>

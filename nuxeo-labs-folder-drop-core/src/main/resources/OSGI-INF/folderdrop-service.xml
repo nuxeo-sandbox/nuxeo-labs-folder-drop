@@ -1,6 +1,24 @@
 <?xml version="1.0"?>
 <component name="nuxeo.labs.folderdrop.FolderDropService" version="1.0">
 
+  <documentation>
+    FolderDrop service.
+
+    There is deliberately NO default contribution to the "configuration" extension point:
+    when an element is not contributed, the service reads the matching
+    org.nuxeo.web.ui.folderDrop.* configuration property (see folderdrop-properties.xml),
+    which is the exact same source the Web UI client reads. This guarantees the client and
+    the server can never disagree about the filters.
+
+    Contributions to the extension point are merged in registration order: a contribution
+    that omits an element leaves the previously contributed value untouched, so setting a
+    callbackChain does not silently reset mimeTypeDenyPatterns or filterHiddenFiles.
+
+    @since 2025.1
+  </documentation>
+
+  <require>nuxeo.labs.folderdrop.properties</require>
+
   <implementation class="nuxeo.labs.folderdrop.FolderDropServiceImpl" />
 
   <service>
@@ -10,14 +28,5 @@
   <extension-point name="configuration">
     <object class="nuxeo.labs.folderdrop.FolderDropDescriptor" />
   </extension-point>
-
-  <!-- Default configuration: no callback chain, filter hidden files, no deny patterns -->
-  <extension target="nuxeo.labs.folderdrop.FolderDropService" point="configuration">
-    <configuration>
-      <callbackChain></callbackChain>
-      <mimeTypeDenyPatterns>${org.nuxeo.web.ui.folderDrop.mimeTypeDenyPatterns:=}</mimeTypeDenyPatterns>
-      <filterHiddenFiles>${org.nuxeo.web.ui.folderDrop.filterHiddenFiles:=true}</filterHiddenFiles>
-    </configuration>
-  </extension>
 
 </component>

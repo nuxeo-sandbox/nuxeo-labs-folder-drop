@@ -124,7 +124,7 @@ Contributors:
               </template>
               <iron-icon icon$="[[_lineIcon(line.isFolder)]]"></iron-icon>
               <template is="dom-if" if="[[line.isDuplicate]]">
-                <san id="[[_duplicateLineId(line)]]">⚠️</san>
+                <span id="[[_duplicateLineId(line)]]">⚠️</span>
                 <nuxeo-tooltip for="[[_duplicateLineId(line)]]">[[i18n('folderDrop.warning.oneDuplicate')]]</nuxeo-tooltip>
               </template>
               <span class="tree-line-name" style="[[_lineNameStyle(line.isDuplicate)]]">[[line.name]]</span>
@@ -140,7 +140,9 @@ Contributors:
       <template is="dom-if" if="[[_warningMessage]]">
         <div class="warning-message">
           <div>⚠️&nbsp;[[_warningMessage]]</div>
-          <div>[[i18n('folderDrop.warning.duplicates.hint')]]</div>
+          <template is="dom-if" if="[[_warningHint]]">
+            <div>[[_warningHint]]</div>
+          </template>
         </div>
         <hr>
       </template>
@@ -310,6 +312,9 @@ Contributors:
         this._uploadCompletedCount = 0;
         this._perFileLoaded = [];
         this._stopAdvisoryLogged = false;
+        this._s3BatchId = null;
+        this._uploadResolve = null;
+        this._uploadReject = null;
         // Cancel any existing batch from UploaderBehavior
         if (this._instance) {
           try { this.cancelBatch(); } catch (e) { /* ignore */ }
@@ -317,14 +322,13 @@ Contributors:
       },
 
       /**
-       * Hard-cancel any in-flight S3 batch and reject the upload promise so the
-       * main chain in FolderDropCommonBehavior catches the STOP sentinel.
-       * Called by the two _onConfirmStop* overrides below.
+       * Hard-cancel any in-flight S3 batch and reject the upload promise so the main chain in
+       * FolderDropCommonBehavior catches the STOP sentinel.
+       * Called by FolderDropCommonBehavior._confirmStop(). No-op once the upload phase is over:
+       * the common behavior's _stopDecision then takes care of aborting the next per-item step.
        */
-      _hardCancelS3Upload: function() {
+      _abortInFlightUpload: function() {
         if (!this._uploadReject) {
-          // Upload phase already finished; nothing to cancel here. The common
-          // behavior's _awaitResume() will reject the next per-item step.
           return;
         }
         try {
@@ -338,41 +342,6 @@ Contributors:
         this._hasInFlightFiles = false;
         this._inFlightFiles = [];
         reject(new Error(this._STOP_SENTINEL));
-      },
-
-      /**
-       * Override the common Stop-and-Keep handler so we also hard-cancel the
-       * in-flight S3 batch when stop is confirmed during the upload phase.
-       */
-      _onConfirmStopKeep: function() {
-        this._showStopConfirm = false;
-        this._stopShouldRollback = false;
-        var reject = this._stopReject;
-        this._stopResolve = null;
-        this._stopReject = null;
-        if (reject) {
-          reject(new Error(this._STOP_SENTINEL));
-        } else {
-          // No per-item await is pending => we're inside the parallel S3 upload phase.
-          this._hardCancelS3Upload();
-        }
-      },
-
-      /**
-       * Override the common Stop-and-Delete handler — same as above, plus the
-       * common .catch() runs the rollback.
-       */
-      _onConfirmStopDelete: function() {
-        this._showStopConfirm = false;
-        this._stopShouldRollback = true;
-        var reject = this._stopReject;
-        this._stopResolve = null;
-        this._stopReject = null;
-        if (reject) {
-          reject(new Error(this._STOP_SENTINEL));
-        } else {
-          this._hardCancelS3Upload();
-        }
       },
 
       /**
@@ -460,7 +429,11 @@ Contributors:
         this._hasInFlightFiles = false;
         this._inFlightFiles = [];
         if (this._uploadReject) {
-          this._uploadReject(new Error(e.detail.error || 'Batch upload failed'));
+          var raw = e.detail.error;
+          var error = raw instanceof Error
+            ? raw
+            : new Error((raw && raw.message) || (raw && String(raw)) || 'Batch upload failed');
+          this._uploadReject(error);
           this._uploadResolve = null;
           this._uploadReject = null;
         }
@@ -483,15 +456,36 @@ Contributors:
           console.warn('[nuxeo-labs-folder-drop-s3] Upload interrupted:',
             fileName, e.detail.error);
         }
-        // Mark corresponding _items entry as failed so _importFiles skips it
-        if (file && file.index !== undefined) {
-          var self = this;
+        // Mark the corresponding _items entry as failed so _resolveTypes drops it: it has no
+        // batch file index, and importing it would attach another file's blob.
+        var idx = this._normalizeFileIdx(file && file.index);
+        if (idx !== null) {
           this._items.forEach(function(item) {
-            if (!item.isFolder && item.fileIndex === file.index) {
+            if (!item.isFolder && item.fileIndex === idx) {
               item.uploadFailed = true;
             }
           });
         }
+      },
+
+      /**
+       * Normalizes a provider-supplied file index to a number, or returns null when it is not a
+       * usable index for _fileObjects / _items.
+       *
+       * The S3 provider passes a number (file.index), while DefaultUploadProvider passes the
+       * string returned by the server (BatchBlob.fileIdx, e.g. '0'). Comparing either of them
+       * with === against the numeric item.fileIndex silently fails for one of the two, which
+       * used to leave every file without a batchFileIndex.
+       */
+      _normalizeFileIdx: function(rawIdx) {
+        if (rawIdx === undefined || rawIdx === null || rawIdx === '') {
+          return null;
+        }
+        var idx = Number(rawIdx);
+        if (!isFinite(idx) || Math.floor(idx) !== idx || idx < 0 || idx >= this._fileObjects.length) {
+          return null;
+        }
+        return idx;
       },
 
       /**
@@ -521,46 +515,55 @@ Contributors:
       /**
        * Override UploaderBehavior._uploadFinished to map fileIdx -> batchFileIndex.
        */
-      _uploadFinished: function(fileIdx) {
+      _uploadFinished: function(rawIdx) {
         // Call UploaderBehavior's original implementation
-        this._updateFile(fileIdx, {
+        this._updateFile(rawIdx, {
           progress: 100,
           complete: true,
-          index: fileIdx
+          index: rawIdx
         });
 
-        // Map the batch fileIdx to our _items array
-        // The S3 provider assigns file.index = sequential position in the
-        // files array, which matches the position in _fileObjects.
-        // So fileIdx N corresponds to _fileObjects[N] which corresponds to
-        // _items entries where item.fileIndex === N.
-        var self = this;
+        /*
+          Map the batch file index onto our _items array. Both upload providers assign indexes
+          sequentially in the order of _fileObjects, but they do not use the same type, hence
+          the normalization. The value sent to the server stays the provider's own rawIdx.
+        */
+        var idx = this._normalizeFileIdx(rawIdx);
+        if (idx === null) {
+          console.error('[nuxeo-labs-folder-drop-s3] Unexpected file index from the upload provider:', rawIdx);
+          return;
+        }
         this._items.forEach(function(item) {
-          if (!item.isFolder && item.fileIndex === fileIdx) {
-            item.batchFileIndex = fileIdx;
+          if (!item.isFolder && item.fileIndex === idx) {
+            item.batchFileIndex = rawIdx;
           }
         });
 
         // Update aggregate progress
         this._uploadCompletedCount++;
-        if (this._perFileLoaded && fileIdx < this._perFileLoaded.length) {
-          this._perFileLoaded[fileIdx] = this._fileObjects[fileIdx].size;
+        if (this._perFileLoaded && idx < this._perFileLoaded.length) {
+          this._perFileLoaded[idx] = this._fileObjects[idx].size;
         }
         this._updateAggregateProgress();
 
         // Remove from in-flight list
-        this._inFlightFiles = this._inFlightFiles.filter(function(f) { return f.idx !== fileIdx; });
+        this._inFlightFiles = this._inFlightFiles.filter(function(f) { return f.idx !== idx; });
       },
 
       /**
        * Override UploaderBehavior._uploadProgressUpdated to show per-file progress.
        */
-      _uploadProgressUpdated: function(index, progress) {
+      _uploadProgressUpdated: function(rawIdx, progress) {
         // Call UploaderBehavior's original implementation
-        this._updateFile(index, { progress: progress });
+        this._updateFile(rawIdx, { progress: progress });
+
+        var index = this._normalizeFileIdx(rawIdx);
+        if (index === null) {
+          return;
+        }
 
         // Update per-file loaded bytes
-        if (this._perFileLoaded && index < this._perFileLoaded.length && this._fileObjects[index]) {
+        if (this._perFileLoaded && index < this._perFileLoaded.length) {
           this._perFileLoaded[index] = Math.round((progress / 100) * this._fileObjects[index].size);
         }
         this._updateAggregateProgress();
