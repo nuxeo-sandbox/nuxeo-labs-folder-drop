@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component name="nuxeo.labs.folderdrop.test.enforceoncreate">
+
+  <require>nuxeo.labs.folderdrop.properties</require>
+
+  <!-- Turn on the repository-wide enforcement listener (off by default) -->
+  <extension target="org.nuxeo.runtime.ConfigurationService" point="configuration">
+    <property name="org.nuxeo.folderDrop.enforceFiltersOnCreate">true</property>
+  </extension>
+
+</component>

@@ -22,12 +22,14 @@ package nuxeo.labs.folderdrop;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.Map;
+import java.util.List;
 
 import jakarta.inject.Inject;
 
@@ -40,6 +42,7 @@ import org.nuxeo.ecm.automation.OperationException;
 import org.nuxeo.ecm.core.api.Blob;
 import org.nuxeo.ecm.core.api.CoreSession;
 import org.nuxeo.ecm.core.api.DocumentModel;
+import org.nuxeo.ecm.core.api.IdRef;
 import org.nuxeo.ecm.core.api.NuxeoException;
 import org.nuxeo.ecm.platform.test.PlatformFeature;
 import org.nuxeo.runtime.test.runner.Deploy;
@@ -103,6 +106,20 @@ public class TestFolderDropService {
         testFolder = session.createDocumentModel("/", "test", "Folder");
         testFolder = session.createDocument(testFolder);
         session.save();
+    }
+
+    /**
+     * Automation wraps operation failures, so assertions must look at the whole cause chain rather
+     * than at the top-level message.
+     */
+    protected static String getRootMessage(Throwable t) {
+        var sb = new StringBuilder();
+        for (var current = t; current != null; current = current.getCause()) {
+            if (current.getMessage() != null) {
+                sb.append(current.getMessage()).append('\n');
+            }
+        }
+        return sb.toString();
     }
 
     @Test
@@ -334,6 +351,137 @@ public class TestFolderDropService {
         var event = events.get(0);
         assertEquals("partial", event.get("status"));
         assertEquals(5, event.get("createdCount"));
+        assertEquals("folder1/subfolder/doc.txt", event.get("failedItem"));
+        assertEquals("Permission denied", event.get("failedMessage"));
+    }
+
+    @Test
+    @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core:test-listener.xml")
+    public void testNotifyDoneAborted() throws OperationException {
+        TestFolderDropListener.reset();
+
+        try (var ctx = new OperationContext(session)) {
+            var params = new HashMap<String, Object>();
+            params.put("parentId", testFolder.getId());
+            params.put("status", "aborted");
+            params.put("droppedFolderCount", 1);
+            params.put("droppedFileCount", 4);
+            params.put("createdCount", 0);
+            params.put("failedMessage", "rolled-back");
+
+            automationService.run(ctx, FolderDropNotifyDoneOp.ID, params);
+        }
+
+        var events = TestFolderDropListener.getReceivedEvents();
+        assertEquals(1, events.size());
+        var event = events.get(0);
+        assertEquals("aborted", event.get("status"));
+        assertEquals("rolled-back", event.get("failedMessage"));
+        // failedItem is not set for an abort; the listener must cope with the null
+        assertNull(event.get("failedItem"));
+    }
+
+    @Test
+    public void testNotifyDoneRejectsUnknownStatus() {
+        try (var ctx = new OperationContext(session)) {
+            var params = new HashMap<String, Object>();
+            params.put("parentId", testFolder.getId());
+            params.put("status", "whatever");
+            params.put("droppedFolderCount", 1);
+            params.put("droppedFileCount", 1);
+            params.put("createdCount", 1);
+
+            automationService.run(ctx, FolderDropNotifyDoneOp.ID, params);
+            fail("Expected an exception for an invalid status");
+        } catch (OperationException | NuxeoException e) {
+            assertTrue(getRootMessage(e).contains("Invalid status"));
+        }
+    }
+
+    // ==================== RollbackImport Tests ====================
+
+    /** Creates {@code count} folders directly under {@link #testFolder} and returns their ids. */
+    protected List<String> createChildFolders(int count) {
+        var ids = new ArrayList<String>(count);
+        for (int i = 0; i < count; i++) {
+            var doc = session.createDocumentModel(testFolder.getPathAsString(), "child" + i, "Folder");
+            doc = session.createDocument(doc);
+            ids.add(doc.getId());
+        }
+        session.save();
+        return ids;
+    }
+
+    @Test
+    public void testRollbackImportDeletesRecentChildren() throws OperationException {
+        var ids = createChildFolders(3);
+        // A nested document must be removed by cascade, not listed explicitly
+        var nested = session.createDocumentModel(testFolder.getPathAsString() + "/child0", "nested", "Folder");
+        nested = session.createDocument(nested);
+        session.save();
+        var nestedId = nested.getId();
+
+        try (var ctx = new OperationContext(session)) {
+            var params = new HashMap<String, Object>();
+            params.put("parentId", testFolder.getId());
+            params.put("ids", String.join(",", ids));
+            automationService.run(ctx, FolderDropRollbackImportOp.ID, params);
+        }
+        session.save();
+
+        for (var id : ids) {
+            assertFalse("Document should have been hard-deleted: " + id, session.exists(new IdRef(id)));
+        }
+        assertFalse("Nested document should have been cascade-deleted", session.exists(new IdRef(nestedId)));
+    }
+
+    @Test
+    public void testRollbackImportRefusesNonChild() {
+        // A document that is NOT a child of testFolder
+        var outside = session.createDocumentModel("/", "outside", "Folder");
+        outside = session.createDocument(outside);
+        session.save();
+        var outsideId = outside.getId();
+
+        try (var ctx = new OperationContext(session)) {
+            var params = new HashMap<String, Object>();
+            params.put("parentId", testFolder.getId());
+            params.put("ids", outsideId);
+            automationService.run(ctx, FolderDropRollbackImportOp.ID, params);
+            fail("Expected a DocumentSecurityException for a document outside the parent");
+        } catch (OperationException | NuxeoException e) {
+            assertTrue(getRootMessage(e).contains("is not a direct child of"));
+        }
+        assertTrue("The document must not have been deleted", session.exists(new IdRef(outsideId)));
+    }
+
+    @Test
+    @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core:test-rollback-max-age.xml")
+    public void testRollbackImportRefusesOldDocuments() {
+        var ids = createChildFolders(1);
+        var id = ids.get(0);
+
+        try (var ctx = new OperationContext(session)) {
+            var params = new HashMap<String, Object>();
+            params.put("parentId", testFolder.getId());
+            params.put("ids", id);
+            automationService.run(ctx, FolderDropRollbackImportOp.ID, params);
+            fail("Expected a DocumentSecurityException: the max age is configured to 0s");
+        } catch (OperationException | NuxeoException e) {
+            assertTrue(getRootMessage(e).contains("is older than"));
+        }
+        assertTrue("The document must not have been deleted", session.exists(new IdRef(id)));
+    }
+
+    @Test
+    public void testRollbackImportIgnoresUnknownIds() throws OperationException {
+        // Unknown ids are skipped silently; the operation must not fail
+        try (var ctx = new OperationContext(session)) {
+            var params = new HashMap<String, Object>();
+            params.put("parentId", testFolder.getId());
+            params.put("ids", "00000000-0000-0000-0000-000000000000, , ");
+            automationService.run(ctx, FolderDropRollbackImportOp.ID, params);
+        }
     }
 
     // ==================== Contribution Merge Tests ====================

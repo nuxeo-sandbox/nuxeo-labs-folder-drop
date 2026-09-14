@@ -164,7 +164,7 @@ Contributors:
         </paper-button>
 
         <!-- Stop upload (visible only while uploading) -->
-        <template is="dom-if" if="[[_showStopButton(_uploading, _stopRequested)]]">
+        <template is="dom-if" if="[[_showStopButton(_uploading)]]">
           <paper-button on-tap="_onStopClicked" disabled="[[_stopRequested]]">
             [[i18n('folderDrop.dialog.stopUpload')]]
           </paper-button>

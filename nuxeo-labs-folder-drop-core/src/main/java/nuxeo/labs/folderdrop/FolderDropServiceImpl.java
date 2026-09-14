@@ -421,6 +421,12 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
             var size = obj.path("size").asLong(0);
             var relativePath = obj.path("relativePath").asText("");
 
+            /*
+              One OperationContext per item, on purpose. Reusing a single context across items
+              would be marginally cheaper but would leak every context variable the chain sets from
+              one item to the next, which silently changes the behavior of existing chains. Isolation
+              wins over a negligible allocation.
+            */
             try (var ctx = new OperationContext(session)) {
                 ctx.setInput(parentDoc);
                 Map<String, Object> params = new HashMap<>();

@@ -52,10 +52,10 @@ Once the import completes, a success message is displayed. Clicking **Close** re
 
 ### Stopping an Upload
 
-While the upload is in progress (during file upload, type resolution, folder creation or file import) a **Stop upload** button is shown next to Cancel/Close. Clicking it pauses the workflow as soon as the current item finishes (a "Stopping after the current item finishes..." hint is shown), and pens a confirmation dialog with 2-3 choices, depending on the context of the calcel request:
+While the upload is in progress (during file upload, type resolution, folder creation or file import) a **Stop upload** button is shown next to Cancel/Close. Clicking it pauses the workflow as soon as the current item finishes (a "Stopping after the current item finishes..." hint is shown), and opens a confirmation dialog with 2-3 choices, depending on the context of the cancel request:
 
    - **Resume upload** — clears the stop request and the import continues from where it paused.
-   - **Cancel upload** *(only shown if at no document was created)*
+   - **Cancel upload** *(only shown if no document was created)*
    - **Stop and keep imported items** *(only shown if at least one document was already created)* — aborts the import. Any folder or file already created in Nuxeo **remains in the system**. The temporary upload batch on the server is cleaned up.
    - **Stop and permanently delete imported items** *(only shown if at least one document was already created)* — aborts the import **and** permanently removes (NOT trash) every top-level item that was created so far. Nuxeo cascades the deletion to all children automatically. This is **irreversible**. Implemented by the `FolderDrop.RollbackImport` operation — see [Server-Side API](#server-side-api).
 
@@ -130,7 +130,7 @@ Note: Only top-level items are checked. Sub-items (files and folders inside drop
 
 ### Overriding the Element
 
-The `nuxeo-labs-folder-drop.html` element can be overridden by placing a modified copy at the same path in your Nuxeo Studio project's custom bundle: `ui/nuxeo-labs-folder-drop/nuxeo-labs-folder-drop.html`. However, given the size and complexity of the element (~1,500 lines), this is **not recommended** unless you have a specific need and are comfortable maintaining your own fork.
+The `nuxeo-labs-folder-drop.html` element can be overridden by placing a modified copy at the same path in your Nuxeo Studio project's custom bundle: `ui/nuxeo-labs-folder-drop/nuxeo-labs-folder-drop.html`. However, given the size and complexity of the shared behavior (~1,500 lines in `nuxeo-labs-folder-drop-common.html`), this is **not recommended** unless you have a specific need and are comfortable maintaining your own fork.
 
 ### Customizing the Action Button
 
@@ -189,6 +189,13 @@ The plugin enforces limits on the number of files and total size that can be upl
 
 Whatever `maxFiles` allows, a single drop is additionally capped at **5 000 items** (folders + files): with a callback chain, one automation chain run happens per item inside a single transaction.
 
+Two more properties are server-side only and are never exposed to the browser:
+
+| Property | Default | Description |
+|---|---|---|
+| `org.nuxeo.web.ui.folderDrop.rollbackMaxAgeInSeconds` | `3600` | Maximum age of a document that `FolderDrop.RollbackImport` accepts to permanently delete. Keeps the operation from being usable as a general-purpose "delete without trash" tool. |
+| `org.nuxeo.folderDrop.enforceFiltersOnCreate` | `false` | Enables the repository-wide enforcement listener. See [Enforcement](#enforcement) — read the warning first. |
+
 Example `nuxeo.conf`:
 
 ```
@@ -214,8 +221,8 @@ The plugin ships with **English** (`messages.json`) and **French** (`messages-fr
 To add another language:
 
 1. Open your **Nuxeo Studio** project in **Designer**.
-2. in UI > Translations and add a new messages-XX.json` (where `XX` is the target locale code, e.g. `de`, `es`, `it`, `pt-BR`, `ja`, …).
-3. Copy the full content of this plugin's `messages.json` (or `messages-fr.json`) as a starting point and translate every value. All keys are prefixed with `folderDrop.` so they are easy to spot. LIttle warning: copy only the keys, not the opening and closing brackets.
+2. Go to UI > Translations and add a new `messages-XX.json` (where `XX` is the target locale code, e.g. `de`, `es`, `it`, `ja`, …).
+3. Copy the full content of this plugin's `messages.json` (or `messages-fr.json`) as a starting point and translate every value. All keys are prefixed with `folderDrop.` so they are easy to spot. Careful: copy only the keys, not the opening and closing braces.
 4. Deploy your Studio project. Web UI picks up the new file automatically based on the user's browser locale.
 
 Keys must stay in sync across all language files — if a key is missing from `messages-XX.json`, Web UI falls back to the English value (or shows the raw key if the English file is also missing it).
@@ -265,7 +272,18 @@ Filtering and limits are applied at **two levels**:
 2. **Server-side**: `FolderDrop.ResolveTypes` re-checks the same rules — hidden files, MIME deny patterns, `maxFiles` and `maxTotalSizeInBytes` — and rejects the whole import if any of them is violated.
 
 > [!IMPORTANT]
-> These checks are a **convenience and a guard against accidents, not a security control**. All document creation is performed by the browser through the standard Nuxeo REST API, so a client that simply never calls `FolderDrop.ResolveTypes` is not subject to them. If you need filtering that genuinely cannot be bypassed, implement a core event listener on document creation (`aboutToCreate`) — that is the only place Nuxeo can enforce it for every client.
+> These checks are a **convenience and a guard against accidents, not a security control**. All document creation is performed by the browser through the standard Nuxeo REST API, so a client that simply never calls `FolderDrop.ResolveTypes` is not subject to them.
+
+If you need filtering that genuinely cannot be bypassed, the plugin ships an optional **repository-wide enforcement listener**, disabled by default:
+
+```
+org.nuxeo.folderDrop.enforceFiltersOnCreate=true
+```
+
+Once enabled, `FolderDropEnforcementListener` runs on `aboutToCreate` and refuses any document whose title starts with `.` (when `filterHiddenFiles` is on) or whose main blob matches one of the `mimeTypeDenyPatterns`.
+
+> [!WARNING]
+> This listener is **global**. `aboutToCreate` carries no information about which feature triggered the creation, so once enabled the rules apply to *every* document creation in the repository — Web UI, Nuxeo Drive, CSV import, Automation, your own code — not only to folder drops. Enable it only if you want a repository-wide rule.
 
 Client and server read the filter settings from the **same** source (the `org.nuxeo.web.ui.folderDrop.*` properties), so they can never disagree — unless you explicitly override a value through the `configuration` extension point below, which takes precedence server-side only.
 
@@ -388,8 +406,8 @@ If the chain does not set `FolderDrop_Result` for a specific item, the default a
 ### Automation Operation: `FolderDrop.ResolveTypes`
 
 > [!NOTE]
-> This operation is used internally by the plugin, you llikely don't need to call it explicitly. It is documented for transparency.
-> Of course, it is possible to override it if you want to change the behavior: Just write an operation with the exact same ID (`FolderDrop.ResolveTypes`), and make sure to have the same behabior.
+> This operation is used internally by the plugin, you likely don't need to call it explicitly. It is documented for transparency.
+> Of course, it is possible to override it if you want to change the behavior: Just write an operation with the exact same ID (`FolderDrop.ResolveTypes`), and make sure to keep the same behavior.
 
 | | |
 |---|---|
@@ -419,8 +437,8 @@ All three elements are optional and contributions are **merged**: an omitted ele
 |---|---|
 | **ID** | `FolderDrop.NotifyDone` |
 | **Input** | None |
-| **Parameters** | `parentId` (String, required) — UUID of the target parent document |
-| | `status` (String, required) — `"success"`, `"partial"`, `"failure"`, or `"aborted"` |
+| **Parameters** | `parentId` (String, required) — UUID of the target parent document. The caller must hold `AddChildren` on it. |
+| | `status` (String, required) — `"success"`, `"partial"`, `"failure"`, or `"aborted"`. Any other value is rejected. |
 | | `droppedFolderCount` (int, required) — number of folders in the dropped tree |
 | | `droppedFileCount` (int, required) — number of files in the dropped tree |
 | | `createdCount` (int, required) — number of documents actually created (0 if rolled back) |
@@ -443,7 +461,15 @@ This operation fires the `folderDropImportDone` event (see below).
 | | `ids` (String, required) — comma-separated list of top-level UUIDs to delete |
 | **Output** | void |
 
-The operation **permanently removes** the listed documents (using `CoreSession.removeDocuments`) — they are **NOT moved to the trash**. Nuxeo cascades the deletion to all descendants. The standard Remove permission is enforced; in addition, every UUID is validated to be a direct child of `parentId` to prevent a tampered client from deleting unrelated documents.
+The operation **permanently removes** the listed documents (using `CoreSession.removeDocuments`) — they are **NOT moved to the trash**. Nuxeo cascades the deletion to all descendants.
+
+Because this is a destructive primitive reachable by any authenticated user through the Automation endpoint, it is deliberately narrow. Every UUID must satisfy **all** of the following, on top of the standard `Remove` permission:
+
+- be a direct child of `parentId`;
+- have been created by the caller (`dc:creator`);
+- have been created less than `org.nuxeo.web.ui.folderDrop.rollbackMaxAgeInSeconds` ago (default 1 hour).
+
+The caller must also hold `AddChildren` on `parentId`. Deletion is chunked so a large aborted import does not exhaust the transaction timeout.
 
 ### Event: `folderDropImportDone`
 
@@ -495,7 +521,7 @@ nuxeo-labs-folder-drop-package/target/nuxeo-labs-folder-drop-package-*.zip
 
 Install it via `nuxeoctl`:
 ```bash
-nuxeoctl mp-install nuxeo-labs-folder-drop-package-2025.1.0-SNAPSHOT.zip
+nuxeoctl mp-install nuxeo-labs-folder-drop-package-2025.6.0-SNAPSHOT.zip
 ```
 
 ### Deploy from Nuxeo Marketplace

@@ -280,7 +280,8 @@ Contributors:
     },
 
     _duplicateLineId: function(line) {
-      var key = line.name + (line.depth > 0 ? '-'.repeat(line.depth) : '') + line.sizeLabel;
+      // relativePath is unique within a drop, unlike name+depth+size.
+      var key = line.relativePath;
       if (!this._duplicateLinesIds) {
         this._duplicateLinesIds = {};
       }
@@ -479,7 +480,7 @@ Contributors:
     },
 
     /** True while Stop is allowed (used by the templates). */
-    _showStopButton: function(_uploading, _stopRequested) {
+    _showStopButton: function(_uploading) {
       return _uploading;
     },
 
@@ -748,6 +749,19 @@ Contributors:
      * Duplicate check
      * =================================================================== */
 
+    /**
+     * Escapes a string so it can be used as an NXQL literal.
+     * Mirrors org.nuxeo.ecm.core.query.sql.NXQL.escapeString: backslashes MUST be doubled first,
+     * otherwise a name ending with a backslash closes the literal and the rest of the name is
+     * parsed as NXQL.
+     */
+    _nxqlString: function(value) {
+      return "'" + String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'";
+    },
+
+    /** Maximum number of titles put in the duplicate-check IN clause (keeps the URL within proxy limits). */
+    _MAX_DUPLICATE_CHECK_NAMES: 100,
+
     _checkDuplicates: function() {
       var self = this;
       this._duplicateNames = {};
@@ -774,12 +788,19 @@ Contributors:
         }
       });
 
-      // Build NXQL IN clause with escaped single quotes
-      var escaped = uniqueNames.map(function(n) {
-        return "'" + n.replace(/'/g, "\\'") + "'";
-      });
-      var query = "SELECT * FROM Document WHERE ecm:parentId = '" + this.document.uid +
-        "' AND dc:title IN (" + escaped.join(', ') +
+      /*
+        The query travels in a GET query string, so an unbounded IN clause ends up as a multi-KB
+        URL that reverse proxies reject with a 414. Cap it: this is an informational warning, and
+        checking the first N names is enough to tell the user duplicates exist.
+      */
+      var truncated = uniqueNames.length > this._MAX_DUPLICATE_CHECK_NAMES;
+      if (truncated) {
+        uniqueNames = uniqueNames.slice(0, this._MAX_DUPLICATE_CHECK_NAMES);
+      }
+
+      var escaped = uniqueNames.map(function(n) { return self._nxqlString(n); });
+      var query = "SELECT * FROM Document WHERE ecm:parentId = " + this._nxqlString(this.document.uid) +
+        " AND dc:title IN (" + escaped.join(', ') +
         ") AND ecm:isVersion = 0 AND ecm:isProxy = 0 AND ecm:isTrashed = 0";
 
       // pageSize: 40 — we only need to know if duplicates exist; a small sample
@@ -814,6 +835,35 @@ Contributors:
     /* ===================================================================
      * Recursive entry reading
      * =================================================================== */
+
+    /**
+     * Maximum number of directory entries read concurrently.
+     * Without a limit, a large tree schedules thousands of simultaneous entry.file() callbacks and
+     * holds every File object in memory at once, freezing the UI during the scan.
+     */
+    _READ_CONCURRENCY: 32,
+
+    /** Runs `task(item)` over `items` with at most _READ_CONCURRENCY in flight at any time. */
+    _mapWithConcurrency: function(items, task) {
+      var self = this;
+      if (!items.length) {
+        return Promise.resolve();
+      }
+      var next = 0;
+      function worker() {
+        if (next >= items.length) {
+          return Promise.resolve();
+        }
+        var item = items[next++];
+        return task(item).then(worker);
+      }
+      var workers = [];
+      var count = Math.min(self._READ_CONCURRENCY, items.length);
+      for (var i = 0; i < count; i++) {
+        workers.push(worker());
+      }
+      return Promise.all(workers);
+    },
 
     _readEntriesRecursively: function(entries) {
       var items = [];
@@ -870,10 +920,9 @@ Contributors:
 
             var reader = entry.createReader();
             self._readAllDirectoryEntries(reader).then(function(childEntries) {
-              var promises = childEntries.map(function(child) {
+              return self._mapWithConcurrency(childEntries, function(child) {
                 return readEntry(child, relativePath);
               });
-              return Promise.all(promises);
             }).then(resolve).catch(reject);
           } else {
             resolve();
@@ -881,11 +930,9 @@ Contributors:
         });
       }
 
-      var promises = entries.map(function(entry) {
+      return this._mapWithConcurrency(entries, function(entry) {
         return readEntry(entry, '');
-      });
-
-      return Promise.all(promises).then(function() {
+      }).then(function() {
         return { items: items, files: files };
       });
     },
@@ -1262,10 +1309,20 @@ Contributors:
         return typeof response === 'string' ? response : JSON.stringify(response);
       }).then(function(text) {
         var resolvedItems = JSON.parse(text);
-        // Determine if callback was used
+        /*
+          Whether the callback chain ran. Folders always get a docType (the server defaults them to
+          "Folder"), so only files can tell the two modes apart -- except for a folder-only tree,
+          where no file exists and the checkmark would never show. Fall back to the folder docTypes
+          in that case: anything other than "Folder" means a chain produced it.
+        */
         var hadCallback = resolvedItems.some(function(item) {
           return !item.isFolder && item.docType !== null && item.docType !== undefined;
         });
+        if (!hadCallback && !resolvedItems.some(function(item) { return !item.isFolder; })) {
+          hadCallback = resolvedItems.some(function(item) {
+            return item.isFolder && item.docType && item.docType !== 'Folder';
+          });
+        }
         return { resolvedItems: resolvedItems, batchId: batchId, hadCallback: hadCallback };
       });
     },
@@ -1412,11 +1469,6 @@ Contributors:
                   body: {
                     context: {
                       currentDocument: parentId
-                    },
-                    params: {
-                      context: {
-                        currentDocument: parentId
-                      }
                     }
                   },
                   headers: {

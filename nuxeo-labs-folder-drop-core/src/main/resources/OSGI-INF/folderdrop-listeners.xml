@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<component name="nuxeo.labs.folderdrop.listeners">
+
+  <documentation>
+    Optional, repository-wide enforcement of the FolderDrop file filters at document creation time.
+
+    The listener is always registered but does nothing unless
+    org.nuxeo.folderDrop.enforceFiltersOnCreate is true (default: false).
+
+    WARNING: once enabled it applies to EVERY document creation, not only to folder drops, because
+    the aboutToCreate event carries no information about which feature triggered it.
+
+    @since 2025.6
+  </documentation>
+
+  <extension target="org.nuxeo.ecm.core.event.EventServiceComponent" point="listener">
+    <listener name="folderDropEnforcement"
+              class="nuxeo.labs.folderdrop.FolderDropEnforcementListener"
+              async="false"
+              postCommit="false"
+              priority="120">
+      <event>aboutToCreate</event>
+    </listener>
+  </extension>
+
+</component>

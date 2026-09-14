@@ -1,7 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component name="nuxeo.labs.folderdrop.properties">
 
-  <!-- These properties start with "org.nuxeo.web.ui", which means they are available in Nuxeo Web UI.-->
+  <documentation>
+    Runtime properties driving the FolderDrop plugin.
+
+    All of them but rollbackMaxAgeInSeconds start with "org.nuxeo.web.ui", which means they are
+    exposed to Nuxeo Web UI through Nuxeo.UI.config. The server reads the very same properties, so
+    the client and the server can never disagree about the filters and the limits.
+
+    @since 2025.1
+  </documentation>
+
   <extension target="org.nuxeo.runtime.ConfigurationService" point="configuration">
     <property name="org.nuxeo.web.ui.folderDrop.maxFiles">500</property>
     <property name="org.nuxeo.web.ui.folderDrop.maxTotalSizeInBytes">2147483648</property>
@@ -17,6 +26,14 @@
                  so the choice always matches the configured provider.
     -->
     <property name="org.nuxeo.web.ui.folderDrop.uploadProvider">auto</property>
+
+    <!--
+      Maximum age, in seconds, of a document that FolderDrop.RollbackImport accepts to
+      permanently delete. A rollback happens seconds after the import, so this bound keeps the
+      operation from being usable as a general-purpose "delete without trash" tool.
+      Server-side only: the Web UI never reads it.
+    -->
+    <property name="org.nuxeo.web.ui.folderDrop.rollbackMaxAgeInSeconds">3600</property>
   </extension>
 
 </component>

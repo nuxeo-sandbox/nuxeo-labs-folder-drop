@@ -39,6 +39,16 @@ Contributors:
 -->
 <dom-module id="nuxeo-labs-folder-drop-button">
   <template>
+    <style>
+      :host {
+        display: inline-block;
+      }
+
+      :host([hidden]) {
+        display: none !important;
+      }
+    </style>
+
     <template is="dom-if" if="[[_useS3]]">
       <nuxeo-labs-folder-drop-s3 document="[[document]]" show-label="[[showLabel]]" display></nuxeo-labs-folder-drop-s3>
     </template>
@@ -93,11 +103,13 @@ Contributors:
 
 <!--
   Register the "Drop Folder..." button in document actions.
-  Only visible on Folderish documents.
+  Only visible on Folderish documents the user can actually add children to: without the
+  permission filter, a read-only user would upload the whole tree and only get a 403 at the
+  document creation step, after the bandwidth was spent.
 -->
 <nuxeo-slot-content name="folderDropAction" slot="DOCUMENT_ACTIONS" order="40">
   <template>
-    <nuxeo-filter document="[[document]]" facet="Folderish">
+    <nuxeo-filter document="[[document]]" facet="Folderish" permission="AddChildren">
       <template>
         <nuxeo-labs-folder-drop-button document="[[document]]"></nuxeo-labs-folder-drop-button>
       </template>

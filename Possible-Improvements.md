@@ -2,30 +2,16 @@
 
 Ideas and strategies for future versions of `nuxeo-labs-folder-drop`.
 
-## Transaction / Rollback on Error
+## Already Implemented
 
-Currently, each document (folder or file) is created via a separate HTTP request with its own server-side transaction. If an error occurs mid-import (e.g., item #21 out of 50 fails), items 1-20 remain in Nuxeo and items 21-50 are not created, resulting in a partial import.
+The following ideas were implemented and are no longer "possible improvements":
 
-### Rollback Strategy
-
-During import, track the UUIDs of top-level created items (direct children of the target document). If any creation fails, delete all top-level items in a single call — Nuxeo cascades deletion to all children automatically.
-
-The cleanup can be done with a single NXQL query chained to `Document.Delete`:
-
-```
-SELECT * FROM Document WHERE ecm:uuid IN ('uuid1', 'uuid2', 'uuid3')
-```
-
-### Implementation Options
-
-1. **Client-side rollback**: The browser calls the query + delete after detecting a failure. Simple to implement, but risks timeout if deletion of a large tree takes time.
-2. **Server-side rollback**: A dedicated server-side operation receives the list of UUIDs and performs the cleanup in a single transaction. No progress feedback to the user, but more reliable.
-
-## Collapsible Tree Preview
-
-Replace the flat tree preview with an interactive collapsible/expandable tree. Folders would start collapsed and users could click to expand them. This would improve readability for large folder structures.
-
-The current `dom-repeat` + flat array approach is already structured to support this — adding `isExpanded` / `visible` flags and a click handler on folder rows would be the main changes.
+- **Transaction / rollback on error** — shipped as the Stop flow plus the `FolderDrop.RollbackImport`
+  operation (server-side rollback of the top-level created UUIDs, cascaded by Nuxeo).
+- **Collapsible tree preview** — shipped: every non-empty folder has a chevron, Alt/Option-click
+  applies the state recursively.
+- **Server-side enforcement of the filters** — shipped as the opt-in `FolderDropEnforcementListener`
+  (`org.nuxeo.folderDrop.enforceFiltersOnCreate`, disabled by default and repository-wide once on).
 
 ## Duplicate Handling Strategies
 

@@ -20,6 +20,8 @@
 package nuxeo.labs.folderdrop;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -34,7 +36,12 @@ import org.nuxeo.ecm.core.event.EventListener;
  */
 public class TestFolderDropListener implements EventListener {
 
-    protected static final List<Map<String, Object>> RECEIVED_EVENTS = new ArrayList<>();
+    protected static final List<Map<String, Object>> RECEIVED_EVENTS =
+            Collections.synchronizedList(new ArrayList<>());
+
+    /** Context properties copied out of every captured event. */
+    protected static final List<String> CAPTURED_PROPERTIES = List.of("status", "parentId", "droppedFolderCount",
+            "droppedFileCount", "createdCount", "failedItem", "failedMessage");
 
     @Override
     public void handleEvent(Event event) {
@@ -42,13 +49,12 @@ public class TestFolderDropListener implements EventListener {
             return;
         }
         EventContext ctx = event.getContext();
-        RECEIVED_EVENTS.add(Map.of(
-                "status", ctx.getProperty("status"),
-                "parentId", ctx.getProperty("parentId"),
-                "droppedFolderCount", ctx.getProperty("droppedFolderCount"),
-                "droppedFileCount", ctx.getProperty("droppedFileCount"),
-                "createdCount", ctx.getProperty("createdCount")
-        ));
+        // HashMap, not Map.of: failedItem / failedMessage are null on success and Map.of rejects nulls.
+        Map<String, Object> captured = new HashMap<>();
+        for (var key : CAPTURED_PROPERTIES) {
+            captured.put(key, ctx.getProperty(key));
+        }
+        RECEIVED_EVENTS.add(captured);
     }
 
     public static void reset() {
