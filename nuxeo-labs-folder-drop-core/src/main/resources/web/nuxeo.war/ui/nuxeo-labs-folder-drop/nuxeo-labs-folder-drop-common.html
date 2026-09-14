@@ -244,12 +244,6 @@ Contributors:
       _rollingBack: {
         type: Boolean,
         value: false
-      },
-
-      /** Final neutral message after a confirmed stop */
-      _stoppedMessage: {
-        type: String,
-        value: ''
       }
     },
 
@@ -315,13 +309,13 @@ Contributors:
       this.$.dialog.open();
     },
 
+    /**
+     * Cancel / Close button. A confirmed stop does NOT go through here: it ends in
+     * _finishStopAndClose(), which owns the refresh of the parent view in that case.
+     */
     _close: function() {
       if (this._successMessage) {
         // Refresh the current view after successful import
-        this.fire('document-updated');
-        this.fire('navigate', { doc: this.document });
-      } else if (this._stoppedMessage && this._createdCount > 0) {
-        // After a confirmed stop, refresh so the user sees the partial result.
         this.fire('document-updated');
         this.fire('navigate', { doc: this.document });
       }
@@ -336,7 +330,6 @@ Contributors:
     _finishStopAndClose: function(keptDocsRemain) {
       this._showStopConfirm = false;
       this._rollingBack = false;
-      this._stoppedMessage = '';
       if (keptDocsRemain) {
         this.fire('document-updated');
         this.fire('navigate', { doc: this.document });
@@ -565,7 +558,6 @@ Contributors:
       this._showStopConfirm = false;
       this._stopShouldRollback = false;
       this._rollingBack = false;
-      this._stoppedMessage = '';
       this._stopResolve = null;
       this._stopReject = null;
     },

@@ -108,18 +108,9 @@ public class TestFolderDropService {
         session.save();
     }
 
-    /**
-     * Automation wraps operation failures, so assertions must look at the whole cause chain rather
-     * than at the top-level message.
-     */
+    /** @see FolderDropTestUtils#getRootMessage(Throwable) */
     protected static String getRootMessage(Throwable t) {
-        var sb = new StringBuilder();
-        for (var current = t; current != null; current = current.getCause()) {
-            if (current.getMessage() != null) {
-                sb.append(current.getMessage()).append('\n');
-            }
-        }
-        return sb.toString();
+        return FolderDropTestUtils.getRootMessage(t);
     }
 
     @Test

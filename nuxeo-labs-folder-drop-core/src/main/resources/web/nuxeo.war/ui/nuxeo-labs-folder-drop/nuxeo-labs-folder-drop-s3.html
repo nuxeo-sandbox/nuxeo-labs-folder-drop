@@ -282,14 +282,8 @@ Contributors:
           value: false
         },
 
-        /** Total bytes to upload (for aggregate progress) */
+        /** Total bytes to upload (denominator of the aggregate progress label) */
         _totalBytes: {
-          type: Number,
-          value: 0
-        },
-
-        /** Bytes uploaded so far (for aggregate progress) */
-        _uploadedBytes: {
           type: Number,
           value: 0
         }
@@ -308,8 +302,6 @@ Contributors:
         this._inFlightFiles = [];
         this._hasInFlightFiles = false;
         this._totalBytes = 0;
-        this._uploadedBytes = 0;
-        this._uploadCompletedCount = 0;
         this._perFileLoaded = [];
         this._stopAdvisoryLogged = false;
         this._s3BatchId = null;
@@ -372,8 +364,6 @@ Contributors:
         var totalBytes = 0;
         fileObjects.forEach(function(f) { totalBytes += f.size; });
         this._totalBytes = totalBytes;
-        this._uploadedBytes = 0;
-        this._uploadCompletedCount = 0;
         this._perFileLoaded = new Array(totalFiles);
         for (var i = 0; i < totalFiles; i++) { this._perFileLoaded[i] = 0; }
 
@@ -540,7 +530,6 @@ Contributors:
         });
 
         // Update aggregate progress
-        this._uploadCompletedCount++;
         if (this._perFileLoaded && idx < this._perFileLoaded.length) {
           this._perFileLoaded[idx] = this._fileObjects[idx].size;
         }
@@ -587,7 +576,6 @@ Contributors:
             totalLoaded += this._perFileLoaded[j];
           }
         }
-        this._uploadedBytes = totalLoaded;
         this._uploadProgressValue = totalLoaded;
         this._uploadProgressLabel = this.i18n('folderDrop.progress.uploading.bytes',
           this.formatSize(totalLoaded), this.formatSize(this._totalBytes));
