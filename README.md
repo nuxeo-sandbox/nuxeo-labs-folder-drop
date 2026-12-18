@@ -44,7 +44,15 @@ Click **Set properties** to choose the document type and set the properties of t
   - **Apply to...** copies the type and the properties of the current file to the files of the same folder, the files of the same folder and its subfolders, all the files with the same extension, or all the files. Each file keeps its own title. Files whose folder does not accept the type are skipped, and a message gives the count.
   - **Reset** returns the file to "Automatic".
 
+<img src="README-Images/09-SetProperties.png" alt="Set properties editor" width="800">
+
+**Apply to...** offers the scopes that make sense for the current file:
+
+<img src="README-Images/10-SetProperties-ApplyTo.png" alt="Apply to" width="800">
+
 As in Web UI, the form is validated when leaving a file (selecting another one, Previous/Next, Apply to..., Back, Upload): required fields must be filled. **Back** returns to the compact view and keeps the settings (customized files still show their type in the tree). **Upload** can be clicked from either view.
+
+<img src="README-Images/11-SetProperties-Back.png" alt="Back to the compact view" width="450">
 
 The types offered for a file are:
 
