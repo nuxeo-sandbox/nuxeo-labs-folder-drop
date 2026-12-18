@@ -2,7 +2,7 @@
 
 ## TL;DR
 
-Drag-and-drop folder import for Nuxeo Web UI (LTS 2025). Drop folders from your desktop onto any Folderish document to create the full hierarchy in Nuxeo. Supports S3 direct upload, configurable file filtering, custom document type resolution via callback chain, and a server-side event on completion. Includes a Stop button that pauses the import and lets the user keep or permanently delete what was already created.
+Drag-and-drop folder import for Nuxeo Web UI (LTS 2025). Drop folders from your desktop onto any Folderish document to create the full hierarchy in Nuxeo. Supports S3 direct upload, configurable file filtering, custom document type resolution via callback chain, and a server-side event on completion. Users can optionally choose the document type and set the properties of each file before uploading (**Set properties**, like the Web UI import dialog). Includes a Stop button that pauses the import and lets the user keep or permanently delete what was already created.
 
 > [!IMPORTANT]
 > This plugin is not for mass import. See [Scope and Use Cases](#scope-and-use-cases).
@@ -32,7 +32,34 @@ Drag one or more folders from your desktop into the drop zone...
 
 <img src="README-Images/02-CheckAndUpload.png" alt="Check preview" width="400">
 
-### 3. Upload
+### 3. Set Properties (Optional)
+
+Click **Set properties** to choose the document type and set the properties of the files before uploading, like the **Add properties** step of the Web UI import dialog. The dialog widens and shows two panes:
+
+- **Left, the tree.** Click a file to edit it. Each file shows its type: "Auto" until you choose one, customized files are highlighted. Folders show their type ("Folder", or the type returned by the [callback chain](#callback-chain)) and cannot be edited.
+- **Right, the editor:**
+  - **Document type**: "Automatic (decided at import)", which is the [default behavior](#default-behavior), or one of the types allowed in the file's folder.
+  - The properties, displayed with the type's **import layout** (`nuxeo-<type>-import-layout`), the same layout the Web UI import dialog uses. The title is pre-filled with the file name.
+  - **Previous / Next** go through the files in tree order. **Enter** in a text field goes to the next file.
+  - **Apply to...** copies the type and the properties of the current file to the files of the same folder, the files of the same folder and its subfolders, all the files with the same extension, or all the files. Each file keeps its own title. Files whose folder does not accept the type are skipped, and a message gives the count.
+  - **Reset** returns the file to "Automatic".
+
+As in Web UI, the form is validated when leaving a file (selecting another one, Previous/Next, Apply to..., Back, Upload): required fields must be filled. **Back** returns to the compact view and keeps the settings (customized files still show their type in the tree). **Upload** can be clicked from either view.
+
+The types offered for a file are:
+
+- allowed in its folder: the drop target, or the type of the new folder. The UI types [local configuration](https://doc.nuxeo.com/nxdoc/local-configuration/) of the drop target is honored, since new folders inherit it;
+- not hidden in creation (`HiddenInCreation` facet), not in the Web UI import blacklist (`window.nuxeo.importBlacklist`), and not folderish;
+- having the `file` schema, because the file is stored in `file:content`. So `Note` is not offered.
+
+A ⚠️ is displayed on "Automatic" files whose folder does not accept `File` documents: `FileManager.Import` checks the allowed subtypes and the import could fail. Choose a type for them.
+
+> [!NOTE]
+> Only files can be customized. Folders are always created as `Folder`, or with the type returned by the callback chain.
+
+The **Set properties** button is displayed by default. To hide it, override the button contribution without the `with-set-properties` attribute, see [Customizing the Action Button](#customizing-the-action-button).
+
+### 4. Upload
 
 Click **Upload** to start the import. The dialog shows progress through each phase:
 
@@ -44,7 +71,7 @@ Each completed phase shows a checkmark.
 
 <img src="README-Images/03-UploadRunning.png" alt="Upload Running" width="700">
 
-### 4. Done
+### 5. Done
 
 Once the import completes, a success message is displayed. Clicking **Close** refreshes the current view to show the newly imported documents.
 
@@ -66,7 +93,7 @@ Notes:
 - For the S3 direct upload variant, confirming a stop during the parallel upload phase cancels the in-flight S3 batch immediately (multipart parts left over are cleaned up by the S3 lifecycle rules already required by the Nuxeo S3 addon).
 - The `folderDropImportDone` event is still fired with `status = "aborted"` so server-side listeners can react (audit log, cleanup, notification, etc.). The `failedMessage` field carries either `"kept"` or `"rolled-back"`.
 
-### 5. Guardrails
+### 6. Guardrails
 
 See below: The plugin has configurable guardrails (number of files, total size). If the dropped element(s) reach one of these, the upload cannot be done and a message states the reason:
 
@@ -104,9 +131,9 @@ org.nuxeo.web.ui.folderDrop.uploadProvider=auto
 ```html
 <nuxeo-slot-content name="folderDropAction" slot="DOCUMENT_ACTIONS" order="40">
   <template>
-    <nuxeo-filter document="[[document]]" facet="Folderish">
+    <nuxeo-filter document="[[document]]" facet="Folderish" permission="AddChildren">
       <template>
-        <nuxeo-labs-folder-drop-s3 document="[[document]]" display></nuxeo-labs-folder-drop-s3>
+        <nuxeo-labs-folder-drop-s3 document="[[document]]" display with-set-properties></nuxeo-labs-folder-drop-s3>
       </template>
     </nuxeo-filter>
   </template>
@@ -114,7 +141,7 @@ org.nuxeo.web.ui.folderDrop.uploadProvider=auto
 ```
 
 > [!IMPORTANT]
-> When you bypass the wrapper, the `display` attribute **must** be present on the element you want active, and **absent** on the one you want hidden. Never use `display="false"` — in Polymer 2, attribute presence = true, absence = false.
+> When you bypass the wrapper, the `display` attribute **must** be present on the element you want active, and **absent** on the one you want hidden. Never use `display="false"` — in Polymer 2, attribute presence = true, absence = false. The same goes for `with-set-properties`.
 
 ### Duplicate Handling
 
@@ -139,9 +166,9 @@ What is easy and recommended is to customize the **slot contribution** that cont
 ```html
 <nuxeo-slot-content name="folderDropAction" slot="DOCUMENT_ACTIONS" order="40">
   <template>
-    <nuxeo-filter document="[[document]]" facet="Folderish">
+    <nuxeo-filter document="[[document]]" facet="Folderish" permission="AddChildren">
       <template>
-        <nuxeo-labs-folder-drop document="[[document]]" display></nuxeo-labs-folder-drop>
+        <nuxeo-labs-folder-drop-button document="[[document]]" with-set-properties></nuxeo-labs-folder-drop-button>
       </template>
     </nuxeo-filter>
   </template>
@@ -155,6 +182,12 @@ Paste it into your Studio project's custom bundle and adjust it to your needs.
 
 **Examples:**
 
+Hide the **Set properties** button — remove the `with-set-properties` attribute (do not write `with-set-properties="false"`, which Polymer reads as true):
+
+```html
+<nuxeo-labs-folder-drop-button document="[[document]]"></nuxeo-labs-folder-drop-button>
+```
+
 Make the button appear first in the toolbar — change `order="40"` to `order="1"`:
 
 ```html
@@ -164,10 +197,10 @@ Make the button appear first in the toolbar — change `order="40"` to `order="1
 Restrict to specific document types — replace the `facet` filter with a `type` filter:
 
 ```html
-<nuxeo-filter document="[[document]]" type="SpecialFolder,SuperContainerDoc">
+<nuxeo-filter document="[[document]]" type="SpecialFolder,SuperContainerDoc" permission="AddChildren">
 ```
 
-Restrict by permission — add a permission filter:
+Restrict by permission — change the permission filter:
 
 ```html
 <nuxeo-filter document="[[document]]" facet="Folderish" permission="Write">
@@ -243,7 +276,7 @@ When users upload large files (more than a few dozen MB each), Nuxeo timeout con
 Without any additional configuration:
 
 - **Folders** are created as `Folder` document type
-- **Files** are imported using the Nuxeo `FileManager.Import` operation, which auto-detects the document type from the MIME type (e.g., a `.pdf` becomes a `File`, a `.png` becomes a `Picture`, etc.)
+- **Files** are imported using the Nuxeo `FileManager.Import` operation, which auto-detects the document type from the MIME type (e.g., a `.pdf` becomes a `File`, a `.png` becomes a `Picture`, etc.), unless the user chose a type in the [Set properties](#3-set-properties-optional) editor
 
 ## File Filtering
 
@@ -404,6 +437,12 @@ When a callback chain is configured, **all documents are created explicitly** wi
 
 If the chain does not set `FolderDrop_Result` for a specific item, the default applies: `Folder` for folders, `FileManager.Import` for files.
 
+### Callback Chain and "Set properties"
+
+The type the user chooses in the [Set properties](#3-set-properties-optional) editor **wins**: such files are not passed to the chain. The chain still decides for the files left on "Automatic" and for all the folders.
+
+The types offered for a file depend on the type of its folder, so the folder types are resolved as soon as the user opens the editor: the chain runs for the folders at that moment, with only folders in the tree. They are not resolved again at upload time, so the chain runs exactly once per item.
+
 ## Server-Side API
 
 ### Automation Operation: `FolderDrop.ResolveTypes`
@@ -419,6 +458,31 @@ If the chain does not set `FolderDrop_Result` for a specific item, the default a
 | **Parameters** | `parentPath` (String, required) — path of the parent container |
 | | `treeJson` (String, required) — JSON array describing the tree |
 | **Output** | `Blob` — same JSON array with `docType` populated |
+
+An item received with a non-blank `docType` keeps it: it is neither defaulted nor passed to the callback chain. This is how the Web UI sends the types chosen in the **Set properties** editor, and the folder types it already resolved. The type must exist, and be folderish for a folder.
+
+### Automation Operation: `FolderDrop.GetSubtypes`
+
+> [!NOTE]
+> Called internally by the **Set properties** editor. Documented for transparency.
+
+| | |
+|---|---|
+| **ID** | `FolderDrop.GetSubtypes` |
+| **Input** | None |
+| **Parameters** | `parentId` (String, required) — UUID of the drop-target parent. The caller must hold `AddChildren` on it. |
+| **Output** | `Blob` — JSON description of the types that can be created at every level of the dropped tree |
+
+```json
+{
+  "parentType": "Workspace",
+  "parentSubtypes": ["File", "Folder", "Note", "OrderedFolder", "Workspace"],
+  "containerSubtypes": {"Folder": ["File", "Folder", "Note", "OrderedFolder"], "OrderedFolder": ["..."]},
+  "types": {"File": {"facets": ["..."], "schemas": ["common", "dublincore", "file", "..."]}}
+}
+```
+
+`parentSubtypes` lists the types allowed in the parent. `containerSubtypes` lists, for each folderish type, the types allowed in a new document of that type: the dropped folders do not exist yet, so the `subtypes` enricher of an existing document cannot be used. Both honor the UI types local configuration of the parent, which new descendants inherit. Types are not filtered on their facets: the caller decides, using `types`.
 
 ### Extension Point: `configuration`
 

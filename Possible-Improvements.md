@@ -12,6 +12,22 @@ The following ideas were implemented and are no longer "possible improvements":
   applies the state recursively.
 - **Server-side enforcement of the filters** — shipped as the opt-in `FolderDropEnforcementListener`
   (`org.nuxeo.folderDrop.enforceFiltersOnCreate`, disabled by default and repository-wide once on).
+- **Choose the type and set the properties of files** — shipped as the "Set properties" editor
+  (`with-set-properties` attribute, `FolderDrop.GetSubtypes` operation).
+
+## "Set Properties" Editor: Follow-ups
+
+Ideas that were left out of the first version of the editor:
+
+- **Upload while editing** — the Web UI import dialog uploads the files as soon as they are dropped, so
+  the user fills the properties while the upload runs. Here the upload starts on **Upload**. Starting it
+  when the editor opens would save time on large drops, but the Stop / rollback flow and the batch
+  cleanup (the user may still cancel) would have to handle a batch that exists before the import starts.
+- **Multi-selection** — Shift/Ctrl-click several files in the tree and edit them at once. "Apply to..."
+  covers the common cases (same folder, subtree, same extension, all files).
+- **Undo "Apply to..."** — it overwrites the settings of the targets, as "Apply to all" does in Web UI.
+- **Note** — files can not be created as `Note`: the blob is always stored in `file:content` and `Note`
+  has no `file` schema. Supporting it means storing the text content in `note:note` instead.
 
 ## Duplicate Handling Strategies
 

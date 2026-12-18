@@ -33,6 +33,19 @@ Both elements share all common logic via `FolderDropCommonBehavior` defined in `
 - Upload orchestration (`_startUpload`): calls `this._uploadFiles()` then resolve types → create folders → import files
 - Each concrete element must implement `_uploadFiles()` returning `Promise<batchId>` and optionally `_resetUploader()` for cleanup
 
+### "Set Properties" Editor
+
+`nuxeo-labs-folder-drop-properties.html` holds the optional editor that lets the user choose the document type and set the properties of each **file** before uploading (the Web UI import dialog "Add properties" step, adapted to a tree). Both upload elements mix in `FolderDropPropertiesBehavior` and stamp its right pane, `nuxeo-labs-folder-drop-item-editor`.
+
+- Shown only with the `with-set-properties` Polymer boolean attribute (`withSetProperties`). The default slot contribution in the bundle **sets it**; the wrapper `nuxeo-labs-folder-drop-button` forwards it.
+- **Folders are NOT editable**, by design: they stay `Folder` or the callback chain type. Do not add folder editing back.
+- Opening the editor calls, in parallel, `FolderDrop.GetSubtypes` (allowed types per container type, see below) and `FolderDrop.ResolveTypes` with **folders only** (`_fetchFolderTypes`), because the types a file can have depend on its folder's type and that folder does not exist yet.
+- Allowed file types (`_allowedFileTypes`): allowed in the folder, not `HiddenInCreation`, not in `window.nuxeo.importBlacklist`, not `Folderish`, and having the `file` schema (the blob goes to `file:content`, so `Note` is excluded on purpose).
+- The layout is `nuxeo-document-layout layout="import"` bound to an empty document from `GET /id/{target}/@emptyWithDefault?type=X` (same call as Web UI, cached per type in `_emptyDocCache`). `href-base` is resolved to `ui/document/` because this element lives in `ui/nuxeo-labs-folder-drop/`.
+- Settings live in `_customizations` (relativePath -> `{type, properties}`), **never on `_items`** (rebuilt by `_resolveTypes`). Always reassign the object, never mutate it, or the tree bindings will not refresh.
+- At upload, `_resolveTypes` sends a `docType` for customized files and for folders (`_presetDocType`); the server keeps them and skips the chain for them, so **the user's choice wins** and the chain runs once per item. `_importFiles` adds the stored properties through `_customPropertiesFor`.
+- Async guards: `_syncingSelection` (programmatic `_selectedDocType` changes must not trigger the "user changed the type" observer), `_docLoadSeq` / `_typesRequestSeq` (ignore stale responses), `_navigating` (one store/validate transition at a time). The form is validated (async) when leaving a file, as in Web UI.
+
 ### Two Modes of Operation (server-side)
 
 1. **Default (no callback chain)**: Folders become "Folder" documents. Files use FileManager.Import.
@@ -87,6 +100,11 @@ Server side, `FolderDrop.RollbackImport` performs a **hard delete** (`CoreSessio
 - **Parameters** (snake_case — these are the actual constants in `FolderDropService.java`): `name` (String), `is_folder` (boolean), `mime_type` (String), `size` (long), `relative_path` (String)
 - **Must set**: context variable `FolderDrop_Result` = JSON string `{"docType": "MyType"}`
 - If the chain does not set `FolderDrop_Result`, or sets it without a `docType`, the server falls back to its built-in defaults ("Folder" / FileManager.Import).
+- Items received with a non-blank `docType` are **not** passed to the chain and keep their type (`FolderDropServiceImpl.getPresetDocType()`); `validatePresetDocTypes()` checks the type exists and is folderish for a folder.
+
+### Subtypes (`FolderDrop.GetSubtypes`)
+
+`FolderDropService.getSubtypes()` returns `parentType`, `parentSubtypes` (via `UITypesConfigurationConstants.computeSubtypes`), `containerSubtypes` (allowed subtypes of every folderish type, filtered by the UI types local configuration found from the drop target, which new descendants inherit) and `types` (facets and schemas of every listed type). It does not filter on facets: the client does. Requires `ADD_CHILDREN`; needs the `nuxeo-platform-types` dependency.
 
 ### Extension Point
 
@@ -132,11 +150,12 @@ Nuxeo-Component: OSGI-INF/folderdrop-service.xml,
 ```
 If you add a new XML contribution, you **must** add it to both `MANIFEST.MF` and the corresponding OSGI-INF directory.
 
-If you add a new automation operation Java class, register it in `OSGI-INF/folderdrop-operations.xml`. Currently registered: `FolderDropResolveTypesOp`, `FolderDropNotifyDoneOp`, `FolderDropRollbackImportOp`.
+If you add a new automation operation Java class, register it in `OSGI-INF/folderdrop-operations.xml`. Currently registered: `FolderDropResolveTypesOp`, `FolderDropNotifyDoneOp`, `FolderDropRollbackImportOp`, `FolderDropGetSubtypesOp`.
 
 ## Security Model
 
 - `FolderDrop.ResolveTypes` requires `ADD_CHILDREN` on the parent.
+- `FolderDrop.GetSubtypes` requires `ADD_CHILDREN` on the parent.
 - `FolderDrop.NotifyDone` requires `ADD_CHILDREN` on the parent and validates `status` against `FolderDropNotifyDoneOp.VALID_STATUSES`.
 - `FolderDrop.RollbackImport` hard-deletes (no trash). Every id must be a direct child of `parentId`, created by the caller, and younger than `org.nuxeo.folderDrop.rollbackMaxAgeInSeconds` (default 3600). Deletion is chunked (`DELETE_CHUNK_SIZE`).
 - `FolderDropEnforcementListener` (`OSGI-INF/folderdrop-listeners.xml`) is the ONLY real enforcement point. It is registered but inert unless `org.nuxeo.folderDrop.enforceFiltersOnCreate=true`, and it is **global** once enabled (aboutToCreate says nothing about which feature triggered the creation). To abort a creation from an inline listener you MUST call `event.markRollBack(msg, error)` **and** `event.markBubbleException()` before throwing — `EventServiceImpl.fireEvent` swallows RuntimeExceptions otherwise.
@@ -165,12 +184,13 @@ If you add a new automation operation Java class, register it in `OSGI-INF/folde
 - **Never default `batchFileIndex`**: `_importFiles` throws when it is missing. Defaulting to `'0'` silently attaches another file's blob to the document.
 - **`fileIdx` type differs per provider**: the S3 provider passes a `number` (`file.index`), `DefaultUploadProvider` passes a `string` (`BatchBlob.fileIdx`, e.g. `'0'`). Always go through `_normalizeFileIdx()` before comparing with the numeric `item.fileIndex` or indexing `_fileObjects`; send the provider's raw value to the server.
 - **Polymer boolean attributes**: `display` is controlled by attribute presence. `<element display>` = true, `<element>` = false. Never use `display="false"` — that sets it to the string `"false"` which is truthy.
-- **Stop / Rollback**: Both element templates must declare `<nuxeo-operation id="rollbackImportOp" op="FolderDrop.RollbackImport">` and the stop confirmation modal markup. Adding a new per-item async step in `FolderDropCommonBehavior` (e.g. another phase between upload and creation) requires prefixing each iteration with `return self._awaitResume()` so Stop keeps working in that phase. The `_rollingBack` flag drives the spinner shown while server-side rollback is in flight; `_stopShouldRollback` carries the user's modal choice (keep vs delete) into `_startUpload`'s catch handler. All i18n keys must stay in sync between `messages.json` and `messages-fr.json` (36 keys today; check with a diff of the key sets, not by eye).
+- **Stop / Rollback**: Both element templates must declare `<nuxeo-operation id="rollbackImportOp" op="FolderDrop.RollbackImport">` and the stop confirmation modal markup. Adding a new per-item async step in `FolderDropCommonBehavior` (e.g. another phase between upload and creation) requires prefixing each iteration with `return self._awaitResume()` so Stop keeps working in that phase. The `_rollingBack` flag drives the spinner shown while server-side rollback is in flight; `_stopShouldRollback` carries the user's modal choice (keep vs delete) into `_startUpload`'s catch handler. All i18n keys must stay in sync between `messages.json` and `messages-fr.json` (59 keys today; check with a diff of the key sets, not by eye).
+- **Duplicated templates**: the tree, the editor pane and the buttons are duplicated in `nuxeo-labs-folder-drop.html` and `nuxeo-labs-folder-drop-s3.html`. Change both, then diff the two dialog sections.
 
 ## Version Info
 
-- Nuxeo parent: 2025.16
-- Plugin version: 2025.6.0-SNAPSHOT
+- Nuxeo parent: 2025.24
+- Plugin version: 2025.7.0-SNAPSHOT
 - Target platform: Nuxeo LTS 2025
 
 ## Release Process
