@@ -41,6 +41,96 @@ Contributors:
         };
       }
 
+      /* "Set properties" editor: wide dialog, tree on the left, editor on the right */
+      nuxeo-dialog[editing-properties] {
+        width: 92vw;
+        max-width: 1400px;
+      }
+
+      .tree-container.editing {
+        display: flex;
+        gap: 16px;
+        height: calc(100vh - 280px);
+        min-height: 360px;
+        margin: 8px 0;
+      }
+
+      .tree-container.editing .tree-preview {
+        flex: 0 0 38%;
+        max-height: none;
+        height: 100%;
+        margin: 0;
+      }
+
+      .properties-panel {
+        flex: 1;
+        min-width: 0;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .properties-panel nuxeo-labs-folder-drop-item-editor {
+        flex: 1;
+        min-height: 0;
+      }
+
+      .tree-line.selectable {
+        cursor: pointer;
+        border-radius: 3px;
+      }
+
+      .tree-line.selectable:hover {
+        background-color: var(--nuxeo-container-hover, rgba(0, 0, 0, 0.04));
+      }
+
+      .tree-line.selected,
+      .tree-line.selected:hover {
+        background-color: var(--nuxeo-light-background, #e8f0fe);
+      }
+
+      .tree-line.selected .tree-line-name {
+        color: var(--nuxeo-primary-color, #0066ff);
+        font-weight: bold;
+      }
+
+      .tree-line [hidden] {
+        display: none !important;
+      }
+
+      .tree-line-end {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex-shrink: 0;
+        padding-left: 8px;
+      }
+
+      .tree-line-warning {
+        cursor: help;
+      }
+
+      .tree-line-type {
+        font-size: 11px;
+        line-height: 16px;
+        padding: 0 6px;
+        border-radius: 8px;
+        border: 1px solid var(--nuxeo-border, #e3e3e3);
+        color: var(--nuxeo-text-light, #939caa);
+        white-space: nowrap;
+      }
+
+      .tree-line-type.custom {
+        border-color: var(--nuxeo-primary-color, #0066ff);
+        color: var(--nuxeo-primary-color, #0066ff);
+      }
+
+      .customized-summary {
+        margin-left: 8px;
+        color: var(--nuxeo-text-light, #939caa);
+      }
+
       #dropZone {
         min-height: 80px;
         border: 2px dashed var(--nuxeo-border, #aaa);
@@ -141,6 +231,7 @@ Contributors:
       }
 
       .tree-line-name {
+        min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;

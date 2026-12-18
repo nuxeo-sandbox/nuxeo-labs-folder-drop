@@ -50,10 +50,12 @@ Contributors:
     </style>
 
     <template is="dom-if" if="[[_useS3]]">
-      <nuxeo-labs-folder-drop-s3 document="[[document]]" show-label="[[showLabel]]" display></nuxeo-labs-folder-drop-s3>
+      <nuxeo-labs-folder-drop-s3 document="[[document]]" show-label="[[showLabel]]"
+                                 with-set-properties="[[withSetProperties]]" display></nuxeo-labs-folder-drop-s3>
     </template>
     <template is="dom-if" if="[[_useServer]]">
-      <nuxeo-labs-folder-drop document="[[document]]" show-label="[[showLabel]]" display></nuxeo-labs-folder-drop>
+      <nuxeo-labs-folder-drop document="[[document]]" show-label="[[showLabel]]"
+                              with-set-properties="[[withSetProperties]]" display></nuxeo-labs-folder-drop>
     </template>
   </template>
 
@@ -64,6 +66,8 @@ Contributors:
       properties: {
         document: { type: Object },
         showLabel: { type: Boolean, value: false },
+        /** Shows the "Set properties" button in the dialog (boolean attribute: presence = true). */
+        withSetProperties: { type: Boolean, value: false },
         _useServer: { type: Boolean, value: false },
         _useS3: { type: Boolean, value: false }
       },
@@ -106,12 +110,13 @@ Contributors:
   Only visible on Folderish documents the user can actually add children to: without the
   permission filter, a read-only user would upload the whole tree and only get a 403 at the
   document creation step, after the bandwidth was spent.
+  To hide the "Set properties" button, override this contribution without with-set-properties.
 -->
 <nuxeo-slot-content name="folderDropAction" slot="DOCUMENT_ACTIONS" order="40">
   <template>
     <nuxeo-filter document="[[document]]" facet="Folderish" permission="AddChildren">
       <template>
-        <nuxeo-labs-folder-drop-button document="[[document]]"></nuxeo-labs-folder-drop-button>
+        <nuxeo-labs-folder-drop-button document="[[document]]" with-set-properties></nuxeo-labs-folder-drop-button>
       </template>
     </nuxeo-filter>
   </template>

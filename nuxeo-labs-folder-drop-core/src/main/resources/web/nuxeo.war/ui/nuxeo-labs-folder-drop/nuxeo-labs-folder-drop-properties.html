@@ -1,0 +1,1220 @@
+<!--
+(C) Copyright 2025 Hyland (http://hyland.com/) and others.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+Contributors:
+    Thibaud Arguillere
+-->
+
+<!--
+  "Set properties" support, shared by nuxeo-labs-folder-drop and nuxeo-labs-folder-drop-s3:
+
+    - nuxeo-labs-folder-drop-item-editor: the right pane of the editor. Document type selector,
+      the type's import layout (nuxeo-<type>-import-layout, like the Web UI import dialog) and
+      the Previous / Next / Apply to... / Reset actions. It holds no state of its own: it fires
+      events and the host (through FolderDropPropertiesBehavior) does the work.
+    - FolderDropPropertiesBehavior: the state, the type rules, navigation and "Apply to...".
+
+  Only files can be customized. Folders keep "Folder" or the type the callback chain gives them.
+-->
+<dom-module id="nuxeo-labs-folder-drop-item-editor">
+  <template>
+    <style include="nuxeo-styles">
+      :host {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        height: 100%;
+      }
+
+      .header {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: bold;
+        margin-bottom: 8px;
+        min-width: 0;
+      }
+
+      .header span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .header iron-icon {
+        --iron-icon-height: 18px;
+        --iron-icon-width: 18px;
+        flex-shrink: 0;
+        color: var(--nuxeo-text-light, #939caa);
+      }
+
+      .scrollable {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding-right: 8px;
+      }
+
+      .hint {
+        color: var(--nuxeo-text-light, #939caa);
+        font-size: 13px;
+        margin: 16px 0;
+      }
+
+      .hint.warning {
+        color: var(--nuxeo-warn-text, #f57c00);
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 8px;
+        border-top: 1px solid var(--nuxeo-border, #e3e3e3);
+        padding-top: 8px;
+        margin-top: 8px;
+      }
+
+      .actions paper-button {
+        margin: 0;
+      }
+
+      .spacer {
+        flex: 1;
+      }
+
+      .message {
+        width: 100%;
+        font-size: 12px;
+        color: var(--nuxeo-text-light, #939caa);
+      }
+
+      .apply-menu paper-item {
+        cursor: pointer;
+        white-space: nowrap;
+        font-size: 13px;
+        min-height: 36px;
+      }
+
+      paper-progress {
+        width: 100%;
+        --paper-progress-active-color: var(--nuxeo-primary-color, #0066ff);
+      }
+    </style>
+
+    <template is="dom-if" if="[[loading]]">
+      <div class="hint">[[i18n('folderDrop.properties.loadingTypes')]]</div>
+      <paper-progress indeterminate></paper-progress>
+    </template>
+
+    <template is="dom-if" if="[[!loading]]">
+      <div class="header" title$="[[path]]">
+        <iron-icon icon="editor:insert-drive-file"></iron-icon>
+        <span>[[path]]</span>
+      </div>
+
+      <div class="scrollable">
+        <nuxeo-select id="typeSelect"
+                      label="[[i18n('folderDrop.properties.type')]]"
+                      selected="{{docType}}"
+                      attr-for-selected="key">
+          <paper-item key="__auto__">[[i18n('folderDrop.properties.type.auto')]]</paper-item>
+          <template is="dom-repeat" items="[[types]]" as="type">
+            <paper-item key="[[type.type]]">[[type.label]]</paper-item>
+          </template>
+        </nuxeo-select>
+
+        <template is="dom-if" if="[[!document]]">
+          <div class="hint">[[_autoHint(types)]]</div>
+          <template is="dom-if" if="[[warning]]">
+            <div class="hint warning">⚠️&nbsp;[[warning]]</div>
+          </template>
+        </template>
+
+        <!-- restamp: never keep the inputs of a previous type in the DOM (same as the Web UI import dialog) -->
+        <template is="dom-if" if="[[document]]" restamp>
+          <nuxeo-document-layout id="layout"
+                                 layout="import"
+                                 document="[[document]]"
+                                 href-base="[[_hrefBase]]"></nuxeo-document-layout>
+        </template>
+      </div>
+
+      <div class="actions">
+        <paper-button noink on-tap="_onPrevious" disabled="[[!canPrevious]]">
+          ❮&nbsp;[[i18n('folderDrop.properties.previous')]]
+        </paper-button>
+        <paper-button noink on-tap="_onNext" disabled="[[!canNext]]">
+          [[i18n('folderDrop.properties.next')]]&nbsp;❯
+        </paper-button>
+        <paper-menu-button id="applyMenu" horizontal-align="left" vertical-align="bottom" no-animations>
+          <paper-button slot="dropdown-trigger" noink>[[i18n('folderDrop.properties.applyTo')]]</paper-button>
+          <div slot="dropdown-content" class="apply-menu">
+            <template is="dom-repeat" items="[[applyScopes]]" as="scope">
+              <paper-item on-tap="_onApply">[[scope.label]]</paper-item>
+            </template>
+          </div>
+        </paper-menu-button>
+        <span class="spacer"></span>
+        <paper-button noink on-tap="_onReset" disabled="[[!canReset]]">
+          [[i18n('folderDrop.properties.reset')]]
+        </paper-button>
+        <template is="dom-if" if="[[message]]">
+          <div class="message">[[message]]</div>
+        </template>
+      </div>
+    </template>
+  </template>
+
+  <script>
+    Polymer({
+      is: 'nuxeo-labs-folder-drop-item-editor',
+
+      behaviors: [Nuxeo.I18nBehavior],
+
+      properties: {
+        /** True while the document types are being fetched. */
+        loading: {
+          type: Boolean,
+          value: false
+        },
+
+        /** Relative path of the file being edited. */
+        path: String,
+
+        /** Types that can be chosen: [{type, label}]. */
+        types: {
+          type: Array,
+          value: function() { return []; }
+        },
+
+        /** Selected type name, or '__auto__' for "Automatic". */
+        docType: {
+          type: String,
+          notify: true
+        },
+
+        /** Document bound to the import layout. Null when "Automatic" is selected. */
+        document: {
+          type: Object,
+          value: null
+        },
+
+        /** Warning displayed under the "Automatic" hint. */
+        warning: String,
+
+        /** Feedback line displayed under the actions (e.g. result of "Apply to..."). */
+        message: String,
+
+        canPrevious: Boolean,
+
+        canNext: Boolean,
+
+        canReset: Boolean,
+
+        /** Scopes offered by "Apply to...": [{id, label}]. */
+        applyScopes: {
+          type: Array,
+          value: function() { return []; }
+        },
+
+        /**
+         * Base URL of the document layouts. Web UI and Studio both deploy them in ui/document/,
+         * while this element lives in ui/nuxeo-labs-folder-drop/.
+         */
+        _hrefBase: String
+      },
+
+      listeners: {
+        keydown: '_onKeydown'
+      },
+
+      ready: function() {
+        this._hrefBase = this.importPath
+          ? this.resolveUrl('../document/')
+          : window.location.pathname.replace(/\/[^/]*$/, '/') + 'document/';
+      },
+
+      /**
+       * Validates the import layout. Resolves to true when there is no layout ("Automatic").
+       * Like the Web UI import dialog, scrolls to and focuses the first invalid field.
+       */
+      validate: function() {
+        var layout = this.shadowRoot.querySelector('#layout');
+        if (!this.document || !layout) {
+          return Promise.resolve(true);
+        }
+        return Promise.resolve(layout.validate()).then(function(valid) {
+          if (!valid) {
+            try {
+              var inner = layout.$.layout;
+              var invalidField = inner._getValidatableElements(inner.element.root).find(function(node) {
+                return node.invalid;
+              });
+              if (invalidField) {
+                invalidField.scrollIntoView({ block: 'nearest' });
+                invalidField.focus({ preventScroll: true });
+              }
+            } catch (e) {
+              // Focusing the field is a convenience: the layout already displays the errors.
+            }
+          }
+          return !!valid;
+        });
+      },
+
+      _autoHint: function(types) {
+        if (!types || types.length === 0) {
+          return this.i18n('folderDrop.properties.noTypes');
+        }
+        return this.i18n('folderDrop.properties.autoHint');
+      },
+
+      _onPrevious: function() {
+        this.fire('folder-drop-previous');
+      },
+
+      _onNext: function() {
+        this.fire('folder-drop-next');
+      },
+
+      _onReset: function() {
+        this.fire('folder-drop-reset');
+      },
+
+      _onApply: function(e) {
+        var menu = this.shadowRoot.querySelector('#applyMenu');
+        if (menu) {
+          menu.close();
+        }
+        this.fire('folder-drop-apply', { scope: e.model.scope.id });
+      },
+
+      // Enter in a text input goes to the next file, like in the Web UI import dialog.
+      _onKeydown: function(e) {
+        if (e.key !== 'Enter') {
+          return;
+        }
+        var target = e.composedPath ? e.composedPath()[0] : e.target;
+        if (target && target.tagName === 'INPUT' && !target.readOnly && this.canNext) {
+          e.preventDefault();
+          this.fire('folder-drop-next');
+        }
+      }
+    });
+  </script>
+</dom-module>
+
+<script>
+  var FolderDropPropertiesBehavior = {
+
+    properties: {
+      /**
+       * Shows the "Set properties" button once a tree is dropped: the user can then choose the document
+       * type and set the properties of each file before uploading. Polymer boolean attribute: presence
+       * means true, so never write with-set-properties="false".
+       */
+      withSetProperties: {
+        type: Boolean,
+        value: false
+      },
+
+      /** True while the "Set properties" editor is displayed. */
+      _editingProperties: {
+        type: Boolean,
+        value: false
+      },
+
+      /** True while the document types and the folder types are being fetched. */
+      _loadingTypes: {
+        type: Boolean,
+        value: false
+      },
+
+      /** FolderDrop.GetSubtypes response, fetched once per drop. */
+      _typesInfo: {
+        type: Object,
+        value: null
+      },
+
+      /** relativePath -> docType of every dropped folder, as FolderDrop.ResolveTypes decided it. */
+      _folderTypes: {
+        type: Object,
+        value: null
+      },
+
+      /**
+       * relativePath -> {type, properties} of every customized file. Keyed by path, NOT stored on
+       * _items: _resolveTypes rebuilds the items sent to the server, so a flag on _items is lost.
+       * Always reassigned (never mutated) so the bindings depending on it are re-evaluated.
+       */
+      _customizations: {
+        type: Object,
+        value: function() { return {}; }
+      },
+
+      /** relativePath of the file being edited. */
+      _selectedPath: {
+        type: String,
+        value: ''
+      },
+
+      /** Types the edited file can have: [{type, label}]. */
+      _selectedTypes: {
+        type: Array,
+        value: function() { return []; }
+      },
+
+      /** Type chosen for the edited file, '__auto__' for "Automatic". */
+      _selectedDocType: {
+        type: String,
+        value: '__auto__'
+      },
+
+      /** Document bound to the import layout of the edited file. Null for "Automatic". */
+      _editorDocument: {
+        type: Object,
+        value: null
+      },
+
+      /** Feedback displayed under the editor actions. */
+      _propertiesMessage: {
+        type: String,
+        value: ''
+      },
+
+      /** Error displayed when the editor could not be opened. */
+      _propertiesError: {
+        type: String,
+        value: ''
+      }
+    },
+
+    observers: [
+      '_onSelectedDocTypeChanged(_selectedDocType)'
+    ],
+
+    _AUTO_TYPE: '__auto__',
+
+    /**
+     * Clears the editor state. keepCache keeps the empty documents already fetched: they only depend
+     * on the target document, so they stay valid across drops in the same dialog.
+     */
+    _resetProperties: function(keepCache) {
+      this._typesRequestSeq = (this._typesRequestSeq || 0) + 1;
+      this._docLoadSeq = (this._docLoadSeq || 0) + 1;
+      this._docLoadPromise = null;
+      this._navigating = false;
+      this._editingProperties = false;
+      this._loadingTypes = false;
+      this._typesInfo = null;
+      this._folderTypes = null;
+      this._allowedTypesCache = {};
+      this._customizations = {};
+      this._selectedPath = '';
+      this._selectedTypes = [];
+      this._setSelectedDocTypeSilently(this._AUTO_TYPE);
+      this._editorDocument = null;
+      this._propertiesMessage = '';
+      this._propertiesError = '';
+      this._duplicateTitlesKey = undefined;
+      if (!keepCache) {
+        this._emptyDocCache = {};
+      }
+    },
+
+    /** Sets _selectedDocType without triggering the "user changed the type" observer. */
+    _setSelectedDocTypeSilently: function(docType) {
+      this._syncingSelection = true;
+      this._selectedDocType = docType;
+      this._syncingSelection = false;
+    },
+
+    _itemEditor: function() {
+      return this.shadowRoot.querySelector('#itemEditor');
+    },
+
+    _refitDialog: function() {
+      var dialog = this.$.dialog;
+      this.async(function() {
+        if (dialog && typeof dialog.refit === 'function') {
+          dialog.refit();
+        }
+      }, 1);
+    },
+
+    /* ===================================================================
+     * Template helpers
+     * =================================================================== */
+
+    // _allNodes is declared so the binding is re-evaluated when a new tree is dropped.
+    _showSetPropertiesButton: function(withSetProperties, _hasTree, _canUpload, _editingProperties, _uploading,
+                                       _allNodes) {
+      return !!(withSetProperties && _hasTree && _canUpload && !_editingProperties && !_uploading
+        && this._fileOrder().length > 0);
+    },
+
+    _showWarning: function(_warningMessage, _editingProperties) {
+      return !!_warningMessage && !_editingProperties;
+    },
+
+    _treeContainerClass: function(_editingProperties) {
+      return _editingProperties ? 'tree-container editing' : 'tree-container';
+    },
+
+    _treeLineClass: function(line, _editingProperties, _selectedPath) {
+      var classes = ['tree-line'];
+      if (_editingProperties && !line.isFolder) {
+        classes.push('selectable');
+        if (line.relativePath === _selectedPath) {
+          classes.push('selected');
+        }
+      }
+      return classes.join(' ');
+    },
+
+    /** Type displayed at the end of a tree line. Folders: only in the editor, once their type is known. */
+    _lineTypeLabel: function(line, _customizations, _folderTypes, _editingProperties) {
+      if (line.isFolder) {
+        if (!_editingProperties || !_folderTypes) {
+          return '';
+        }
+        return this._typeLabel(_folderTypes[line.relativePath] || 'Folder');
+      }
+      var custom = _customizations && _customizations[line.relativePath];
+      if (custom) {
+        return this._typeLabel(custom.type);
+      }
+      return _editingProperties ? this.i18n('folderDrop.properties.type.autoShort') : '';
+    },
+
+    _lineTypeClass: function(line, _customizations) {
+      var custom = !line.isFolder && _customizations && _customizations[line.relativePath];
+      return custom ? 'tree-line-type custom' : 'tree-line-type';
+    },
+
+    /** Warning displayed on an "Automatic" file whose folder may refuse the automatic import. */
+    _lineWarning: function(line, _typesInfo, _folderTypes, _customizations, _editingProperties) {
+      if (!_editingProperties || line.isFolder || !_typesInfo
+          || (_customizations && _customizations[line.relativePath])) {
+        return '';
+      }
+      return this._autoWarning(line.relativePath);
+    },
+
+    _customizedSummary: function(_customizations, _editingProperties, _allNodes) {
+      var count = Object.keys(_customizations || {}).length;
+      if (!_editingProperties && count === 0) {
+        return '';
+      }
+      return this.i18n('folderDrop.properties.customized', count.toString(), this._fileOrder().length.toString());
+    },
+
+    _canPreviousFile: function(_selectedPath) {
+      return this._fileOrder().indexOf(_selectedPath) > 0;
+    },
+
+    _canNextFile: function(_selectedPath) {
+      var order = this._fileOrder();
+      var index = order.indexOf(_selectedPath);
+      return index >= 0 && index < order.length - 1;
+    },
+
+    _canResetFile: function(_selectedPath, _customizations, _selectedDocType) {
+      return !!_selectedPath
+        && (_selectedDocType !== this._AUTO_TYPE || !!(_customizations && _customizations[_selectedPath]));
+    },
+
+    _autoWarningFor: function(_selectedPath, _typesInfo, _folderTypes) {
+      return _selectedPath && _typesInfo ? this._autoWarning(_selectedPath) : '';
+    },
+
+    /** Scopes offered by "Apply to..." for the edited file. */
+    _applyScopesFor: function(_selectedPath) {
+      if (!_selectedPath) {
+        return [];
+      }
+      var parent = this._getParentRelativePath(_selectedPath);
+      var parentName = parent ? parent.split('/').pop() : '';
+      var scopes = [{
+        id: 'folder',
+        label: parent ? this.i18n('folderDrop.properties.applyTo.folder', parentName)
+          : this.i18n('folderDrop.properties.applyTo.topLevel')
+      }];
+      if (parent && this._hasFilesInSubfolders(parent)) {
+        scopes.push({ id: 'subtree', label: this.i18n('folderDrop.properties.applyTo.subtree', parentName) });
+      }
+      var extension = this._extensionOf(_selectedPath);
+      if (extension) {
+        scopes.push({ id: 'extension', label: this.i18n('folderDrop.properties.applyTo.extension', extension) });
+      }
+      scopes.push({ id: 'all', label: this.i18n('folderDrop.properties.applyTo.all') });
+      return scopes;
+    },
+
+    /* ===================================================================
+     * Type rules
+     * =================================================================== */
+
+    /** Label of a document type, falling back to its name when there is no translation. */
+    _typeLabel: function(type) {
+      var label = typeof this.formatDocType === 'function' ? this.formatDocType(type) : type;
+      return !label || label === type.toLowerCase() ? type : label;
+    },
+
+    /**
+     * Raw subtypes allowed in the folder at parentRelPath ('' = the drop target). A dropped folder
+     * is not created yet: its allowed subtypes are those of its type, "Folder" or the type the
+     * callback chain gave it.
+     */
+    _containerSubtypes: function(parentRelPath) {
+      var info = this._typesInfo;
+      if (!info) {
+        return [];
+      }
+      if (!parentRelPath) {
+        return info.parentSubtypes || [];
+      }
+      var folderType = (this._folderTypes && this._folderTypes[parentRelPath]) || 'Folder';
+      return (info.containerSubtypes && info.containerSubtypes[folderType]) || [];
+    },
+
+    _containerTypeLabel: function(parentRelPath) {
+      if (!parentRelPath) {
+        return this._typeLabel((this._typesInfo && this._typesInfo.parentType) || this.document.type);
+      }
+      return this._typeLabel((this._folderTypes && this._folderTypes[parentRelPath]) || 'Folder');
+    },
+
+    /**
+     * Types a file can be given: allowed in its folder, same filters as the Web UI import dialog
+     * (HiddenInCreation, window.nuxeo.importBlacklist), not folderish, and with the "file" schema since
+     * the blob is stored in file:content (so Note is not offered).
+     */
+    _allowedFileTypes: function(path) {
+      var parentRelPath = this._getParentRelativePath(path);
+      var cache = this._allowedTypesCache || (this._allowedTypesCache = {});
+      if (cache[parentRelPath]) {
+        return cache[parentRelPath];
+      }
+      var info = this._typesInfo;
+      if (!info) {
+        return [];
+      }
+      var blacklist = (window.nuxeo && window.nuxeo.importBlacklist) || [];
+      var self = this;
+      var allowed = this._containerSubtypes(parentRelPath).filter(function(name) {
+        var type = info.types && info.types[name];
+        return !!type
+          && type.facets.indexOf('HiddenInCreation') === -1
+          && type.facets.indexOf('Folderish') === -1
+          && type.schemas.indexOf('file') !== -1
+          && blacklist.indexOf(name) === -1;
+      }).map(function(name) {
+        return { type: name, label: self._typeLabel(name) };
+      }).sort(function(a, b) {
+        return a.label.localeCompare(b.label);
+      });
+      cache[parentRelPath] = allowed;
+      return allowed;
+    },
+
+    _isAllowedFileType: function(path, docType) {
+      return this._allowedFileTypes(path).some(function(t) { return t.type === docType; });
+    },
+
+    /**
+     * FileManager.Import checks the allowed subtypes, so an "Automatic" file fails when its folder
+     * does not accept File. Images, videos... may still be accepted: this is only a warning.
+     */
+    _autoWarning: function(path) {
+      var parentRelPath = this._getParentRelativePath(path);
+      if (this._containerSubtypes(parentRelPath).indexOf('File') !== -1) {
+        return '';
+      }
+      return this.i18n('folderDrop.properties.autoMayFail', this._containerTypeLabel(parentRelPath));
+    },
+
+    /* ===================================================================
+     * Server calls
+     * =================================================================== */
+
+    /** Reads the JSON returned by an operation, whether the client already parsed it or not. */
+    _readOperationJson: function(response) {
+      if (response && typeof response.text === 'function') {
+        return response.text().then(function(text) { return JSON.parse(text); });
+      }
+      return Promise.resolve(typeof response === 'string' ? JSON.parse(response) : response);
+    },
+
+    _fetchSubtypes: function() {
+      var op = this.$.getSubtypesOp;
+      op.params = { parentId: this.document.uid };
+      op.input = undefined;
+      return op.execute().then(this._readOperationJson);
+    },
+
+    /**
+     * Resolves the type of every dropped folder now, before the upload: the types a file can have
+     * depend on it. Only folders are sent, so the callback chain (if any) is not run for the files.
+     * These types are then sent back as presets by _resolveTypes, so the chain runs once per folder.
+     */
+    _fetchFolderTypes: function() {
+      var folders = this._items.filter(function(item) { return item.isFolder; }).map(function(item) {
+        return { name: item.name, relativePath: item.relativePath, isFolder: true, mimeType: '', size: 0 };
+      });
+      if (folders.length === 0) {
+        return Promise.resolve({});
+      }
+      var op = this.$.resolveTypesOp;
+      op.params = {
+        parentPath: this.document.path,
+        treeJson: JSON.stringify(folders)
+      };
+      op.input = undefined;
+      return op.execute().then(this._readOperationJson).then(function(items) {
+        var folderTypes = {};
+        items.forEach(function(item) {
+          if (item.isFolder) {
+            folderTypes[item.relativePath] = item.docType || 'Folder';
+          }
+        });
+        return folderTypes;
+      });
+    },
+
+    /**
+     * Empty document of the given type with its default values, the same call the Web UI import dialog
+     * makes. The drop target is the parent: the dropped folders do not exist yet. Cached per type.
+     */
+    _fetchEmptyDocument: function(docType) {
+      var cache = this._emptyDocCache || (this._emptyDocCache = {});
+      if (cache[docType]) {
+        return Promise.resolve(cache[docType]);
+      }
+      var self = this;
+      var config = Nuxeo.UI && Nuxeo.UI.config;
+      var enrichers = config && config.get ? config.get('enrichers', null) : null;
+      return this.$.nx.request().then(function(request) {
+        request = request.path('/id/' + self.document.uid + '/@emptyWithDefault')
+          .queryParams({ type: docType })
+          .schemas(['*'])
+          .headers({
+            'fetch-document': 'properties',
+            'translate-directoryEntry': 'label'
+          });
+        if (enrichers && Array.isArray(enrichers.document)) {
+          request = request.enrichers({ document: enrichers.document });
+        }
+        return request.get({ resolveWithFullResponse: true });
+      }).then(function(response) {
+        return response.json();
+      }).then(function(doc) {
+        cache[docType] = doc;
+        return doc;
+      });
+    },
+
+    /** First line of the server message carried by a failed request, as a Promise. */
+    _errorText: function(err) {
+      var promise;
+      if (err && err.response && typeof err.response.json === 'function') {
+        promise = err.response.json().then(function(body) {
+          return body && body.message ? body.message : (err.message || String(err));
+        }).catch(function() {
+          return err.message || String(err);
+        });
+      } else {
+        promise = Promise.resolve((err && err.message) || String(err));
+      }
+      return promise.then(function(message) {
+        var firstLine = String(message).split('\n')[0];
+        return firstLine.length > 200 ? firstLine.substring(0, 200) + '...' : firstLine;
+      });
+    },
+
+    /* ===================================================================
+     * Path helpers
+     * =================================================================== */
+
+    /** relativePath of every file, in tree order. */
+    _fileOrder: function() {
+      return (this._allNodes || []).filter(function(node) {
+        return !node.isFolder;
+      }).map(function(node) {
+        return node.relativePath;
+      });
+    },
+
+    _nameOf: function(path) {
+      return path.split('/').pop();
+    },
+
+    /** Lower-cased extension of a path, '' when there is none (or for ".hidden" names). */
+    _extensionOf: function(path) {
+      var name = this._nameOf(path);
+      var index = name.lastIndexOf('.');
+      return index > 0 ? name.substring(index + 1).toLowerCase() : '';
+    },
+
+    /** True when a subfolder of parentRelPath (at any depth) contains files. */
+    _hasFilesInSubfolders: function(parentRelPath) {
+      var self = this;
+      var prefix = parentRelPath + '/';
+      return this._fileOrder().some(function(path) {
+        return path.indexOf(prefix) === 0 && self._getParentRelativePath(path) !== parentRelPath;
+      });
+    },
+
+    /** Title the document will get: the one set in the editor, or the file/folder name. */
+    _effectiveTitle: function(item) {
+      var custom = this._customizations && this._customizations[item.relativePath];
+      var title = custom && custom.properties && custom.properties['dc:title'];
+      return title || item.name;
+    },
+
+    /* ===================================================================
+     * Editor lifecycle
+     * =================================================================== */
+
+    /** "Set properties" button: opens the editor, fetching the types the first time. */
+    _onSetPropertiesClicked: function() {
+      if (this._uploading || !this._canUpload || this._editingProperties) {
+        return;
+      }
+      var self = this;
+      this._propertiesError = '';
+      this._editingProperties = true;
+      this._refitDialog();
+
+      if (this._typesInfo && this._folderTypes) {
+        this._showFile(this._selectedPath || this._fileOrder()[0]);
+        return;
+      }
+
+      var seq = this._typesRequestSeq = (this._typesRequestSeq || 0) + 1;
+      this._loadingTypes = true;
+      Promise.all([this._fetchSubtypes(), this._fetchFolderTypes()]).then(function(results) {
+        if (seq !== self._typesRequestSeq) {
+          return;
+        }
+        self._typesInfo = results[0];
+        self._folderTypes = results[1];
+        self._allowedTypesCache = {};
+        self._loadingTypes = false;
+        self._showFile(self._fileOrder()[0]);
+      }).catch(function(err) {
+        if (seq !== self._typesRequestSeq) {
+          return;
+        }
+        console.error('[nuxeo-labs-folder-drop] Failed to load the document types:', err);
+        self._loadingTypes = false;
+        self._editingProperties = false;
+        self._refitDialog();
+        self._errorText(err).then(function(message) {
+          self._propertiesError = self.i18n('folderDrop.error.setPropertiesFailed') + ': ' + message;
+        });
+      });
+    },
+
+    /** "Back" button: keeps the settings and returns to the compact view. */
+    _onBackClicked: function() {
+      var self = this;
+      this._withStoredCurrent(function() {
+        self._closePropertiesEditor();
+      });
+    },
+
+    /** "Upload" button: from the editor, the edited file must be valid first. */
+    _onUploadClicked: function() {
+      var self = this;
+      if (!this._editingProperties) {
+        this._startUpload();
+        return;
+      }
+      if (this._loadingTypes) {
+        // Nothing was customized yet: drop the pending type requests and upload as usual.
+        this._typesRequestSeq++;
+        this._loadingTypes = false;
+        this._closePropertiesEditor(true);
+        this._startUpload();
+        return;
+      }
+      this._withStoredCurrent(function() {
+        self._closePropertiesEditor(true);
+        self._startUpload();
+      });
+    },
+
+    /**
+     * Returns to the compact view. Unless uploading starts right away, re-checks the duplicates when
+     * a top-level title was changed: it may create, or remove, a duplicate at the target.
+     */
+    _closePropertiesEditor: function(uploading) {
+      this._editingProperties = false;
+      this._propertiesMessage = '';
+      this._refitDialog();
+      if (!uploading && this._duplicateTitlesKey !== undefined
+          && this._topLevelTitlesKey() !== this._duplicateTitlesKey) {
+        this._refreshDuplicates();
+      }
+    },
+
+    /**
+     * Stores the edited file, then runs callback if it is valid. Ignores the call while another
+     * transition is running, so a double click cannot interleave two of them.
+     */
+    _withStoredCurrent: function(callback) {
+      if (this._navigating) {
+        return;
+      }
+      var self = this;
+      this._navigating = true;
+      this._storeCurrent().then(function(valid) {
+        self._navigating = false;
+        if (valid) {
+          callback();
+        }
+      }, function(err) {
+        self._navigating = false;
+        console.error('[nuxeo-labs-folder-drop] Failed to store the file properties:', err);
+      });
+    },
+
+    /* ===================================================================
+     * Selection and navigation
+     * =================================================================== */
+
+    _onTreeLineTap: function(e) {
+      if (!this._editingProperties || this._loadingTypes || this._uploading) {
+        return;
+      }
+      var line = e.model && e.model.line;
+      // Folders are not editable: their row only expands/collapses through the chevron.
+      if (!line || line.isFolder || line.relativePath === this._selectedPath) {
+        return;
+      }
+      this._goToFile(line.relativePath);
+    },
+
+    _previousFile: function() {
+      var order = this._fileOrder();
+      var index = order.indexOf(this._selectedPath);
+      if (index > 0) {
+        this._goToFile(order[index - 1]);
+      }
+    },
+
+    _nextFile: function() {
+      var order = this._fileOrder();
+      var index = order.indexOf(this._selectedPath);
+      if (index >= 0 && index < order.length - 1) {
+        this._goToFile(order[index + 1]);
+      }
+    },
+
+    _goToFile: function(path) {
+      var self = this;
+      this._withStoredCurrent(function() {
+        self._showFile(path);
+      });
+    },
+
+    /** Displays a file in the editor. Does not store the previous one: see _goToFile. */
+    _showFile: function(path) {
+      if (!path) {
+        return;
+      }
+      this._propertiesMessage = '';
+      this._selectedPath = path;
+      this._expandAncestors(path);
+      this._selectedTypes = this._allowedFileTypes(path);
+      var custom = this._customizations[path];
+      this._setSelectedDocTypeSilently(custom ? custom.type : this._AUTO_TYPE);
+      this._loadEditorDocument(custom ? custom.type : null,
+        custom ? custom.properties : { 'dc:title': this._nameOf(path) });
+      this._scrollSelectedIntoView();
+    },
+
+    /** The user picked another type: reload the layout, keeping what was already typed. */
+    _onSelectedDocTypeChanged: function(docType) {
+      if (this._syncingSelection || !this._editingProperties || !this._selectedPath || !docType) {
+        return;
+      }
+      if (this._editorDocument && this._editorDocument.type === docType) {
+        return;
+      }
+      this._propertiesMessage = '';
+      this._loadEditorDocument(docType, this._editedProperties());
+    },
+
+    /**
+     * Loads the empty document of docType into the editor, then applies properties (only those the
+     * type has). A null or "Automatic" type clears the editor.
+     */
+    _loadEditorDocument: function(docType, properties) {
+      var self = this;
+      var seq = this._docLoadSeq = (this._docLoadSeq || 0) + 1;
+      if (!docType || docType === this._AUTO_TYPE) {
+        this._editorDocument = null;
+        this._docLoadPromise = null;
+        return Promise.resolve();
+      }
+      var promise = this._fetchEmptyDocument(docType).then(function(empty) {
+        if (seq !== self._docLoadSeq) {
+          return;
+        }
+        var doc = JSON.parse(JSON.stringify(empty));
+        doc.parentRef = self.document.uid;
+        Object.keys(properties || {}).forEach(function(key) {
+          if (Object.prototype.hasOwnProperty.call(doc.properties, key)) {
+            doc.properties[key] = properties[key];
+          }
+        });
+        self._editorDocument = doc;
+      }).catch(function(err) {
+        if (seq !== self._docLoadSeq) {
+          return;
+        }
+        console.error('[nuxeo-labs-folder-drop] Failed to load an empty ' + docType + ':', err);
+        self._setSelectedDocTypeSilently(self._AUTO_TYPE);
+        self._editorDocument = null;
+        self._propertiesMessage = self.i18n('folderDrop.error.loadTypeFailed', self._typeLabel(docType));
+      });
+      this._docLoadPromise = promise;
+      return promise;
+    },
+
+    /**
+     * Properties the user changed in the editor: those that differ from the type's default values.
+     * With "Automatic" selected, only the title (the file name) is carried.
+     */
+    _editedProperties: function() {
+      var doc = this._editorDocument;
+      if (!doc) {
+        return { 'dc:title': this._nameOf(this._selectedPath) };
+      }
+      var empty = this._emptyDocCache && this._emptyDocCache[doc.type];
+      var defaults = (empty && empty.properties) || {};
+      var edited = {};
+      Object.keys(doc.properties).forEach(function(key) {
+        if (JSON.stringify(doc.properties[key]) !== JSON.stringify(defaults[key])) {
+          edited[key] = doc.properties[key];
+        }
+      });
+      return edited;
+    },
+
+    /** Validates the edited file and stores it. Resolves to false when the layout is invalid. */
+    _storeCurrent: function() {
+      var self = this;
+      var path = this._selectedPath;
+      if (!this._editingProperties || this._loadingTypes || !path) {
+        return Promise.resolve(true);
+      }
+      return Promise.resolve(this._docLoadPromise).then(function() {
+        var docType = self._selectedDocType;
+        if (!docType || docType === self._AUTO_TYPE || !self._editorDocument) {
+          self._setCustomization(path, null);
+          return true;
+        }
+        var editor = self._itemEditor();
+        return (editor ? editor.validate() : Promise.resolve(true)).then(function(valid) {
+          if (!valid) {
+            return false;
+          }
+          self._setCustomization(path, {
+            type: docType,
+            // Lossy JSON clone on purpose, like the Web UI import dialog (WEBUI-2249): the layout
+            // widgets may leave non-cloneable values in the document.
+            properties: JSON.parse(JSON.stringify(self._editorDocument.properties))
+          });
+          return true;
+        });
+      });
+    },
+
+    _setCustomization: function(path, value) {
+      var next = Object.assign({}, this._customizations);
+      if (value) {
+        next[path] = value;
+      } else {
+        delete next[path];
+      }
+      this._customizations = next;
+    },
+
+    /** Expands the collapsed ancestors of path, so the selected line is visible. */
+    _expandAncestors: function(path) {
+      var parts = path.split('/');
+      var next = Object.assign({}, this._collapsedPaths);
+      var changed = false;
+      for (var i = 1; i < parts.length; i++) {
+        var ancestor = parts.slice(0, i).join('/');
+        if (next[ancestor]) {
+          delete next[ancestor];
+          changed = true;
+        }
+      }
+      if (changed) {
+        this._collapsedPaths = next;
+        this._treeLines = this._computeTreeLines(this._allNodes, next);
+      }
+    },
+
+    _scrollSelectedIntoView: function() {
+      this.async(function() {
+        var line = this.shadowRoot.querySelector('.tree-line.selected');
+        if (line) {
+          line.scrollIntoView({ block: 'nearest' });
+        }
+      }, 50);
+    },
+
+    /* ===================================================================
+     * Apply to... / Reset
+     * =================================================================== */
+
+    /**
+     * "Apply to..." copies the type and the properties of the edited file to other files, like
+     * "Apply to all" in the Web UI import dialog, but scoped. Every target keeps its own title.
+     * Files whose folder does not accept the type are skipped. Applying "Automatic" resets them.
+     */
+    _onApplyTo: function(e) {
+      var self = this;
+      var scope = e.detail && e.detail.scope;
+      this._withStoredCurrent(function() {
+        var source = self._customizations[self._selectedPath] || null;
+        var next = Object.assign({}, self._customizations);
+        var applied = 0;
+        var skipped = 0;
+        self._applyTargets(scope).forEach(function(path) {
+          if (!source) {
+            delete next[path];
+            applied++;
+            return;
+          }
+          if (!self._isAllowedFileType(path, source.type)) {
+            skipped++;
+            return;
+          }
+          var existing = next[path];
+          var properties = JSON.parse(JSON.stringify(source.properties));
+          properties['dc:title'] = (existing && existing.properties && existing.properties['dc:title'])
+            || self._nameOf(path);
+          next[path] = { type: source.type, properties: properties };
+          applied++;
+        });
+        self._customizations = next;
+        self._propertiesMessage = skipped > 0
+          ? self.i18n('folderDrop.properties.appliedSkipped', applied.toString(), skipped.toString())
+          : self.i18n('folderDrop.properties.applied', applied.toString());
+      });
+    },
+
+    /** Files targeted by an "Apply to..." scope, the edited file excluded. */
+    _applyTargets: function(scope) {
+      var self = this;
+      var selected = this._selectedPath;
+      var parent = this._getParentRelativePath(selected);
+      var extension = this._extensionOf(selected);
+      return this._fileOrder().filter(function(path) {
+        if (path === selected) {
+          return false;
+        }
+        switch (scope) {
+          case 'folder':
+            return self._getParentRelativePath(path) === parent;
+          case 'subtree':
+            return parent === '' || path.indexOf(parent + '/') === 0;
+          case 'extension':
+            return !!extension && self._extensionOf(path) === extension;
+          case 'all':
+            return true;
+          default:
+            return false;
+        }
+      });
+    },
+
+    /** "Reset": back to "Automatic" for the edited file. */
+    _resetSelectedFile: function() {
+      var path = this._selectedPath;
+      if (!path || this._navigating) {
+        return;
+      }
+      this._setCustomization(path, null);
+      this._showFile(path);
+    },
+
+    /* ===================================================================
+     * Hooks used by FolderDropCommonBehavior
+     * =================================================================== */
+
+    /**
+     * Type sent to FolderDrop.ResolveTypes for an item, null to let the server decide. The server
+     * keeps it and does not run the callback chain for that item: the user's choice wins.
+     */
+    _presetDocType: function(item) {
+      if (item.isFolder) {
+        return (this._folderTypes && this._folderTypes[item.relativePath]) || null;
+      }
+      var custom = this._customizations && this._customizations[item.relativePath];
+      return custom ? custom.type : null;
+    },
+
+    /** Properties set in the editor for a file created with docType, or null. */
+    _customPropertiesFor: function(item, docType) {
+      var custom = this._customizations && this._customizations[item.relativePath];
+      if (!custom || custom.type !== docType) {
+        return null;
+      }
+      var properties = JSON.parse(JSON.stringify(custom.properties || {}));
+      // Set by the import itself, from the uploaded batch.
+      delete properties['file:content'];
+      if (!properties['dc:title']) {
+        properties['dc:title'] = item.name;
+      }
+      return properties;
+    },
+
+    /** Effective titles of the top-level items, to detect a title change since the last duplicate check. */
+    _topLevelTitlesKey: function() {
+      var self = this;
+      return JSON.stringify((this._items || []).filter(function(item) {
+        return item.relativePath.indexOf('/') === -1;
+      }).map(function(item) {
+        return self._effectiveTitle(item);
+      }).sort());
+    },
+
+    /** Re-runs the duplicate check and updates the tree flags, keeping the collapse state. */
+    _refreshDuplicates: function() {
+      var self = this;
+      this._warningMessage = '';
+      this._warningHint = '';
+      this._checkDuplicates().catch(function(err) {
+        console.warn('[nuxeo-labs-folder-drop] Duplicate check failed:', err);
+      }).then(function() {
+        var duplicates = self._duplicateNames || {};
+        self._allNodes = self._allNodes.map(function(node) {
+          var isDuplicate = node.depth === 0 && !!duplicates[self._effectiveTitle(node)];
+          return isDuplicate === node.isDuplicate ? node : Object.assign({}, node, { isDuplicate: isDuplicate });
+        });
+        self._treeLines = self._computeTreeLines(self._allNodes, self._collapsedPaths);
+      });
+    }
+  };
+</script>

@@ -18,6 +18,7 @@ Contributors:
 -->
 
 <link rel="import" href="nuxeo-labs-folder-drop-common.html">
+<link rel="import" href="nuxeo-labs-folder-drop-properties.html">
 <link rel="import" href="nuxeo-labs-folder-drop-styles.html">
 
 <dom-module id="nuxeo-labs-folder-drop">
@@ -29,6 +30,7 @@ Contributors:
     <nuxeo-operation id="resolveTypesOp" op="FolderDrop.ResolveTypes"></nuxeo-operation>
     <nuxeo-operation id="notifyDoneOp" op="FolderDrop.NotifyDone"></nuxeo-operation>
     <nuxeo-operation id="rollbackImportOp" op="FolderDrop.RollbackImport"></nuxeo-operation>
+    <nuxeo-operation id="getSubtypesOp" op="FolderDrop.GetSubtypes"></nuxeo-operation>
 
     <!-- The action button -->
     <template is="dom-if" if="[[display]]">
@@ -39,12 +41,12 @@ Contributors:
       </div>
     </template>
 
-    <!-- The dialog -->
-    <nuxeo-dialog id="dialog" with-backdrop no-auto-focus modal>
+    <!-- The dialog (widened while the "Set properties" editor is displayed) -->
+    <nuxeo-dialog id="dialog" with-backdrop no-auto-focus modal editing-properties$="[[_editingProperties]]">
       <h2>[[i18n('folderDrop.dialog.title')]]</h2>
 
       <!-- Drop zone (visible before upload starts and config is valid) -->
-      <template is="dom-if" if="[[_showDropZone(_uploading, _configValid)]]">
+      <template is="dom-if" if="[[_showDropZone(_uploading, _configValid, _editingProperties)]]">
         <div id="dropZone"
              on-dragover="_onDragOver"
              on-dragleave="_onDragLeave"
@@ -54,38 +56,72 @@ Contributors:
         </div>
       </template>
 
-      <!-- Tree preview (after drop) -->
+      <!-- Tree preview (after drop). In the "Set properties" editor, it is the left pane. -->
       <template is="dom-if" if="[[_hasTree]]">
         <div class="summary">
           [[_treeSummary]]
+          <span class="customized-summary">[[_customizedSummary(_customizations, _editingProperties, _allNodes)]]</span>
         </div>
-        <div class="tree-preview">
-          <template is="dom-repeat" items="[[_treeLines]]" as="line">
-            <div class="tree-line" style$="padding-left: [[_indent(line.depth)]]px;">
-              <template is="dom-if" if="[[_showChevron(line)]]">
-                <iron-icon class="tree-chevron"
-                           icon$="[[_chevronIcon(line.relativePath, _collapsedPaths)]]"
-                           on-tap="_onToggleFolder"></iron-icon>
-              </template>
-              <template is="dom-if" if="[[!_showChevron(line)]]">
-                <span class="tree-chevron-spacer"></span>
-              </template>
-              <iron-icon icon$="[[_lineIcon(line.isFolder)]]"></iron-icon>
-              <template is="dom-if" if="[[line.isDuplicate]]">
-                <span id="[[_duplicateLineId(line)]]">⚠️</span>
-                <nuxeo-tooltip for="[[_duplicateLineId(line)]]">[[i18n('folderDrop.warning.oneDuplicate')]]</nuxeo-tooltip>
-              </template>
-              <span class="tree-line-name" style="[[_lineNameStyle(line.isDuplicate)]]">[[line.name]]</span>
-              <template is="dom-if" if="[[!line.isFolder]]">
-                <span class="tree-line-size">[[line.sizeLabel]]</span>
-              </template>
+        <div class$="[[_treeContainerClass(_editingProperties)]]">
+          <div class="tree-preview">
+            <template is="dom-repeat" items="[[_treeLines]]" as="line">
+              <div class$="[[_treeLineClass(line, _editingProperties, _selectedPath)]]"
+                   style$="padding-left: [[_indent(line.depth)]]px;"
+                   on-tap="_onTreeLineTap">
+                <template is="dom-if" if="[[_showChevron(line)]]">
+                  <iron-icon class="tree-chevron"
+                             icon$="[[_chevronIcon(line.relativePath, _collapsedPaths)]]"
+                             on-tap="_onToggleFolder"></iron-icon>
+                </template>
+                <template is="dom-if" if="[[!_showChevron(line)]]">
+                  <span class="tree-chevron-spacer"></span>
+                </template>
+                <iron-icon icon$="[[_lineIcon(line.isFolder)]]"></iron-icon>
+                <template is="dom-if" if="[[line.isDuplicate]]">
+                  <span id="[[_duplicateLineId(line)]]">⚠️</span>
+                  <nuxeo-tooltip for="[[_duplicateLineId(line)]]">[[i18n('folderDrop.warning.oneDuplicate')]]</nuxeo-tooltip>
+                </template>
+                <span class="tree-line-name" style="[[_lineNameStyle(line.isDuplicate)]]">[[line.name]]</span>
+                <template is="dom-if" if="[[!line.isFolder]]">
+                  <span class="tree-line-size">[[line.sizeLabel]]</span>
+                </template>
+                <span class="tree-line-end">
+                  <span class="tree-line-warning"
+                        title$="[[_lineWarning(line, _typesInfo, _folderTypes, _customizations, _editingProperties)]]"
+                        hidden$="[[!_lineWarning(line, _typesInfo, _folderTypes, _customizations, _editingProperties)]]">⚠️</span>
+                  <span class$="[[_lineTypeClass(line, _customizations)]]"
+                        hidden$="[[!_lineTypeLabel(line, _customizations, _folderTypes, _editingProperties)]]">[[_lineTypeLabel(line, _customizations, _folderTypes, _editingProperties)]]</span>
+                </span>
+              </div>
+            </template>
+          </div>
+
+          <!-- "Set properties" editor: right pane -->
+          <template is="dom-if" if="[[_editingProperties]]">
+            <div class="properties-panel">
+              <nuxeo-labs-folder-drop-item-editor id="itemEditor"
+                  loading="[[_loadingTypes]]"
+                  path="[[_selectedPath]]"
+                  types="[[_selectedTypes]]"
+                  doc-type="{{_selectedDocType}}"
+                  document="[[_editorDocument]]"
+                  warning="[[_autoWarningFor(_selectedPath, _typesInfo, _folderTypes)]]"
+                  message="[[_propertiesMessage]]"
+                  can-previous="[[_canPreviousFile(_selectedPath)]]"
+                  can-next="[[_canNextFile(_selectedPath)]]"
+                  can-reset="[[_canResetFile(_selectedPath, _customizations, _selectedDocType)]]"
+                  apply-scopes="[[_applyScopesFor(_selectedPath)]]"
+                  on-folder-drop-previous="_previousFile"
+                  on-folder-drop-next="_nextFile"
+                  on-folder-drop-apply="_onApplyTo"
+                  on-folder-drop-reset="_resetSelectedFile"></nuxeo-labs-folder-drop-item-editor>
             </div>
           </template>
         </div>
       </template>
 
-      <!-- Warning message (e.g., duplicate items) -->
-      <template is="dom-if" if="[[_warningMessage]]">
+      <!-- Warning message (e.g., duplicate items). Hidden in the editor, which needs the height. -->
+      <template is="dom-if" if="[[_showWarning(_warningMessage, _editingProperties)]]">
         <div class="warning-message">
           <div>⚠️&nbsp;[[_warningMessage]]</div>
           <template is="dom-if" if="[[_warningHint]]">
@@ -146,6 +182,11 @@ Contributors:
         <div class="error-message">[[_errorMessage]]</div>
       </template>
 
+      <!-- The "Set properties" editor could not be opened -->
+      <template is="dom-if" if="[[_propertiesError]]">
+        <div class="error-message">[[_propertiesError]]</div>
+      </template>
+
       <!-- Success message -->
       <template is="dom-if" if="[[_successMessage]]">
         <div class="success-message">[[_successMessage]]</div>
@@ -163,6 +204,13 @@ Contributors:
           [[_closeButtonLabel]]
         </paper-button>
 
+        <!-- Back to the compact view (visible only in the "Set properties" editor) -->
+        <template is="dom-if" if="[[_editingProperties]]">
+          <paper-button on-tap="_onBackClicked">
+            [[i18n('folderDrop.dialog.back')]]
+          </paper-button>
+        </template>
+
         <!-- Stop upload (visible only while uploading) -->
         <template is="dom-if" if="[[_showStopButton(_uploading)]]">
           <paper-button on-tap="_onStopClicked" disabled="[[_stopRequested]]">
@@ -170,8 +218,15 @@ Contributors:
           </paper-button>
         </template>
 
+        <!-- Set properties (only with the with-set-properties attribute) -->
+        <template is="dom-if" if="[[_showSetPropertiesButton(withSetProperties, _hasTree, _canUpload, _editingProperties, _uploading, _allNodes)]]">
+          <paper-button on-tap="_onSetPropertiesClicked">
+            [[i18n('folderDrop.dialog.setProperties')]]
+          </paper-button>
+        </template>
+
         <!-- Upload button -->
-        <paper-button class="primary" on-tap="_startUpload" disabled="[[!_canUpload]]" hidden="[[!_hasTree]]">
+        <paper-button class="primary" on-tap="_onUploadClicked" disabled="[[!_canUpload]]" hidden="[[!_hasTree]]">
           [[i18n('folderDrop.dialog.upload')]]
         </paper-button>
       </div>
@@ -209,7 +264,7 @@ Contributors:
     Polymer({
       is: 'nuxeo-labs-folder-drop',
 
-      behaviors: [Nuxeo.FormatBehavior, FolderDropCommonBehavior],
+      behaviors: [Nuxeo.FormatBehavior, FolderDropCommonBehavior, FolderDropPropertiesBehavior],
 
       properties: {
         /** Name of the file currently being uploaded */

@@ -261,8 +261,8 @@ Contributors:
       return this.i18n('command.close');
     },
 
-    _showDropZone: function(_uploading, _configValid) {
-      return !_uploading && _configValid;
+    _showDropZone: function(_uploading, _configValid, _editingProperties) {
+      return !_uploading && _configValid && !_editingProperties;
     },
 
     _lineIcon: function(isFolder) {
@@ -522,6 +522,8 @@ Contributors:
       this._filterHiddenFiles = true;
       this._denyPatterns = [];
       this._resetRunState();
+      // "Set properties" state (FolderDropPropertiesBehavior)
+      this._resetProperties();
       // Allow concrete elements to add their own reset logic
       if (typeof this._resetUploader === 'function') {
         this._resetUploader();
@@ -694,6 +696,8 @@ Contributors:
         self._hasTree = false;
         self._duplicateNames = {};
         self._duplicateLinesIds = {};
+        // The "Set properties" settings belong to the previous tree.
+        self._resetProperties(true);
         self._items = result.items;
         self._fileObjects = result.files;
 
@@ -757,12 +761,14 @@ Contributors:
     _checkDuplicates: function() {
       var self = this;
       this._duplicateNames = {};
+      // Lets the "Set properties" editor detect a title change since this check.
+      this._duplicateTitlesKey = this._topLevelTitlesKey();
 
-      // Collect names of top-level items (relativePath has no '/')
+      // Collect the titles of top-level items (relativePath has no '/')
       var topLevelNames = [];
       this._items.forEach(function(item) {
         if (item.relativePath.indexOf('/') === -1) {
-          topLevelNames.push(item.name);
+          topLevelNames.push(self._effectiveTitle(item));
         }
       });
 
@@ -1281,6 +1287,11 @@ Contributors:
         if (!item.isFolder && item.batchFileIndex !== undefined) {
           obj.batchFileIndex = item.batchFileIndex;
         }
+        // Type chosen in the "Set properties" editor (or folder type already resolved): kept by the server
+        var preset = self._presetDocType(item);
+        if (preset) {
+          obj.docType = preset;
+        }
         return obj;
       });
 
@@ -1306,11 +1317,15 @@ Contributors:
           "Folder"), so only files can tell the two modes apart -- except for a folder-only tree,
           where no file exists and the checkmark would never show. Fall back to the folder docTypes
           in that case: anything other than "Folder" means a chain produced it.
+          Files whose type the user chose in the "Set properties" editor prove nothing: ignore them.
         */
-        var hadCallback = resolvedItems.some(function(item) {
-          return !item.isFolder && item.docType !== null && item.docType !== undefined;
+        var serverFiles = resolvedItems.filter(function(item) {
+          return !item.isFolder && !(self._customizations && self._customizations[item.relativePath]);
         });
-        if (!hadCallback && !resolvedItems.some(function(item) { return !item.isFolder; })) {
+        var hadCallback = serverFiles.some(function(item) {
+          return item.docType !== null && item.docType !== undefined;
+        });
+        if (!hadCallback && serverFiles.length === 0) {
           hadCallback = resolvedItems.some(function(item) {
             return item.isFolder && item.docType && item.docType !== 'Folder';
           });
@@ -1432,7 +1447,12 @@ Contributors:
 
           var promise;
           if (file.docType) {
-            // Explicit creation with specified doc type
+            // Explicit creation with specified doc type, and the properties set in the editor if any
+            var properties = self._customPropertiesFor(file, file.docType) || { 'dc:title': file.name };
+            properties['file:content'] = {
+              'upload-batch': batchId,
+              'upload-fileId': String(fileIdx)
+            };
             promise = self.$.nx.request().then(function(request) {
               return request.path('/id/' + parentId)
                 .post({
@@ -1440,13 +1460,7 @@ Contributors:
                     'entity-type': 'document',
                     type: file.docType,
                     name: file.name,
-                    properties: {
-                      'dc:title': file.name,
-                      'file:content': {
-                        'upload-batch': batchId,
-                        'upload-fileId': String(fileIdx)
-                      }
-                    }
+                    properties: properties
                   },
                   headers: {
                     'X-Batch-No-Drop': 'true'
