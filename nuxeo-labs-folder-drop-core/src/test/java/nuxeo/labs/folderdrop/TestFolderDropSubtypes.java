@@ -1,5 +1,5 @@
 /*
- * (C) Copyright 2025 Hyland (http://hyland.com/) and others.
+ * (C) Copyright 2026 Hyland (http://hyland.com/) and others.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -59,7 +59,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core")
 public class TestFolderDropSubtypes {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    protected static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Inject
     protected CoreSession session;

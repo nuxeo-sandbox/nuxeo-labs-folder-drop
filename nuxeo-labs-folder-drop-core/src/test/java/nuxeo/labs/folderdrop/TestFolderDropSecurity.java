@@ -1,5 +1,5 @@
 /*
- * (C) Copyright 2025 Hyland (http://hyland.com/) and others.
+ * (C) Copyright 2026 Hyland (http://hyland.com/) and others.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,12 +19,14 @@
 package nuxeo.labs.folderdrop;
 
 import static nuxeo.labs.folderdrop.FolderDropTestUtils.getRootMessage;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 import java.util.HashMap;
+import java.util.Map;
 
 import jakarta.inject.Inject;
 
@@ -38,10 +40,10 @@ import org.nuxeo.ecm.core.api.CoreSession;
 import org.nuxeo.ecm.core.api.DocumentModel;
 import org.nuxeo.ecm.core.api.IdRef;
 import org.nuxeo.ecm.core.api.NuxeoException;
+import org.nuxeo.ecm.core.api.security.ACE;
 import org.nuxeo.ecm.core.api.security.SecurityConstants;
 import org.nuxeo.ecm.core.api.security.impl.ACLImpl;
 import org.nuxeo.ecm.core.api.security.impl.ACPImpl;
-import org.nuxeo.ecm.core.api.security.ACE;
 import org.nuxeo.ecm.core.test.CoreFeature;
 import org.nuxeo.ecm.platform.test.PlatformFeature;
 import org.nuxeo.runtime.test.runner.Deploy;
@@ -66,9 +68,11 @@ public class TestFolderDropSecurity {
 
     protected static final String USER = "jdoe";
 
-    protected static final String TREE_JSON = "["
-            + "{\"name\":\"folder1\",\"relativePath\":\"folder1\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0}"
-            + "]";
+    protected static final String TREE_JSON = """
+            [
+              {"name": "folder1", "relativePath": "folder1", "isFolder": true, "mimeType": "", "size": 0}
+            ]
+            """;
 
     @Inject
     protected CoreSession session;
@@ -107,20 +111,20 @@ public class TestFolderDropSecurity {
     }
 
     /** Runs an operation as {@link #USER} and returns its result. */
-    protected Object runAsUser(String operationId, HashMap<String, Object> params) throws OperationException {
+    protected Object runAsUser(String operationId, Map<String, Object> params) throws OperationException {
         try (var ctx = new OperationContext(userSession())) {
             return automationService.run(ctx, operationId, params);
         }
     }
 
-    protected HashMap<String, Object> resolveTypesParams() {
+    protected Map<String, Object> resolveTypesParams() {
         var params = new HashMap<String, Object>();
         params.put("parentPath", testFolder.getPathAsString());
         params.put("treeJson", TREE_JSON);
         return params;
     }
 
-    protected HashMap<String, Object> notifyDoneParams() {
+    protected Map<String, Object> notifyDoneParams() {
         var params = new HashMap<String, Object>();
         params.put("parentId", testFolder.getId());
         params.put("status", "success");
@@ -172,12 +176,12 @@ public class TestFolderDropSecurity {
         TestFolderDropListener.reset();
         grant(SecurityConstants.READ_WRITE);
         runAsUser(FolderDropNotifyDoneOp.ID, notifyDoneParams());
-        assertTrue(TestFolderDropListener.getReceivedEvents().size() == 1);
+        assertEquals(1, TestFolderDropListener.getReceivedEvents().size());
     }
 
     // ==================== FolderDrop.GetSubtypes ====================
 
-    protected HashMap<String, Object> getSubtypesParams() {
+    protected Map<String, Object> getSubtypesParams() {
         var params = new HashMap<String, Object>();
         params.put("parentId", testFolder.getId());
         return params;

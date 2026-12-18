@@ -1,5 +1,5 @@
 /*
- * (C) Copyright 2025 Hyland (http://hyland.com/) and others.
+ * (C) Copyright 2026 Hyland (http://hyland.com/) and others.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,17 +19,16 @@
  */
 package nuxeo.labs.folderdrop;
 
+import static java.lang.Boolean.TRUE;
 import static org.nuxeo.ecm.platform.types.localconfiguration.UITypesConfigurationConstants.UI_TYPES_CONFIGURATION_FACET;
 
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
@@ -80,20 +79,46 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
 
     public static final String EXT_POINT = "configuration";
 
-    /** Configuration property mirroring {@link FolderDropDescriptor#getMimeTypeDenyPatterns()}. */
+    /**
+     * Configuration property mirroring {@link FolderDropDescriptor#getMimeTypeDenyPatterns()}.
+     *
+     * @since 2025.6
+     */
     public static final String PROP_MIME_TYPE_DENY_PATTERNS = "org.nuxeo.web.ui.folderDrop.mimeTypeDenyPatterns";
 
-    /** Configuration property mirroring {@link FolderDropDescriptor#isFilterHiddenFilesOrNull()}. */
+    /**
+     * Configuration property mirroring {@link FolderDropDescriptor#isFilterHiddenFilesOrNull()}.
+     *
+     * @since 2025.6
+     */
     public static final String PROP_FILTER_HIDDEN_FILES = "org.nuxeo.web.ui.folderDrop.filterHiddenFiles";
 
-    /** Configuration property: maximum number of files accepted in a single drop. */
+    /**
+     * Configuration property: maximum number of files accepted in a single drop.
+     *
+     * @since 2025.6
+     */
     public static final String PROP_MAX_FILES = "org.nuxeo.web.ui.folderDrop.maxFiles";
 
-    /** Configuration property: maximum cumulated size, in bytes, accepted in a single drop. */
+    /**
+     * Configuration property: maximum cumulated size, in bytes, accepted in a single drop.
+     *
+     * @since 2025.6
+     */
     public static final String PROP_MAX_TOTAL_SIZE = "org.nuxeo.web.ui.folderDrop.maxTotalSizeInBytes";
 
+    /**
+     * Default value of {@link #PROP_MAX_FILES}.
+     *
+     * @since 2025.6
+     */
     public static final int DEFAULT_MAX_FILES = 500;
 
+    /**
+     * Default value of {@link #PROP_MAX_TOTAL_SIZE} (2 GB).
+     *
+     * @since 2025.6
+     */
     public static final long DEFAULT_MAX_TOTAL_SIZE = 2147483648L;
 
     protected static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
@@ -196,7 +221,7 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
             }
         }
         // Not contributed: use the very same property the Web UI client reads.
-        return getConfigurationService().getBoolean(PROP_FILTER_HIDDEN_FILES).orElse(Boolean.TRUE);
+        return getConfigurationService().getBoolean(PROP_FILTER_HIDDEN_FILES).orElse(TRUE);
     }
 
     /**
@@ -245,7 +270,8 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
     @Override
     public List<String> getMimeTypeDenyPatterns() {
         ensurePatterns();
-        return Collections.unmodifiableList(denyPatternStrings);
+        // Already immutable (List.copyOf).
+        return denyPatternStrings;
     }
 
     @Override
@@ -495,7 +521,7 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
             */
             try (var ctx = new OperationContext(session)) {
                 ctx.setInput(parentDoc);
-                Map<String, Object> params = new HashMap<>();
+                var params = new HashMap<String, Object>();
                 params.put(PARAM_NAME, name);
                 params.put(PARAM_IS_FOLDER, isFolder);
                 params.put(PARAM_MIME_TYPE, mimeType);
@@ -504,7 +530,12 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
 
                 automationService.run(ctx, chainId, params);
 
-                var resultStr = (String) ctx.get(CALLBACK_RESULT_CTX_VAR);
+                var result = ctx.get(CALLBACK_RESULT_CTX_VAR);
+                if (result != null && !(result instanceof String)) {
+                    throw new NuxeoException("Callback chain '%s' must set %s to a JSON string, got a %s".formatted(
+                            chainId, CALLBACK_RESULT_CTX_VAR, result.getClass().getName()));
+                }
+                var resultStr = (String) result;
                 if (StringUtils.isNotBlank(resultStr)) {
                     var resultJson = OBJECT_MAPPER.readTree(resultStr);
                     var docTypeNode = resultJson.get("docType");

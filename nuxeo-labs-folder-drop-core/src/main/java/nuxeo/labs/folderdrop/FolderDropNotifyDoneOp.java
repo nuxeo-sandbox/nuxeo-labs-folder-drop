@@ -1,5 +1,5 @@
 /*
- * (C) Copyright 2025 Hyland (http://hyland.com/) and others.
+ * (C) Copyright 2026 Hyland (http://hyland.com/) and others.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -31,7 +31,6 @@ import org.nuxeo.ecm.core.api.DocumentSecurityException;
 import org.nuxeo.ecm.core.api.IdRef;
 import org.nuxeo.ecm.core.api.NuxeoException;
 import org.nuxeo.ecm.core.api.security.SecurityConstants;
-import org.nuxeo.ecm.core.event.Event;
 import org.nuxeo.ecm.core.event.EventService;
 import org.nuxeo.ecm.core.event.impl.DocumentEventContext;
 import org.nuxeo.runtime.api.Framework;
@@ -55,10 +54,18 @@ public class FolderDropNotifyDoneOp {
 
     public static final String ID = "FolderDrop.NotifyDone";
 
-    /** Accepted values for the {@code status} parameter. */
+    /**
+     * Accepted values for the {@code status} parameter.
+     *
+     * @since 2025.6
+     */
     public static final List<String> VALID_STATUSES = List.of("success", "partial", "failure", "aborted");
 
-    /** Hard cap on the {@code failedMessage} length, so a listener cannot be fed an unbounded string. */
+    /**
+     * Hard cap on the {@code failedMessage} length, so a listener cannot be fed an unbounded string.
+     *
+     * @since 2025.6
+     */
     public static final int MAX_FAILED_MESSAGE_LENGTH = 2000;
 
     @Context
@@ -110,7 +117,7 @@ public class FolderDropNotifyDoneOp {
         eventCtx.setProperty("failedItem", failedItem);
         eventCtx.setProperty("failedMessage", StringUtils.abbreviate(failedMessage, MAX_FAILED_MESSAGE_LENGTH));
 
-        Event event = eventCtx.newEvent(FolderDropService.EVENT_IMPORT_DONE);
+        var event = eventCtx.newEvent(FolderDropService.EVENT_IMPORT_DONE);
         Framework.getService(EventService.class).fireEvent(event);
     }
 }

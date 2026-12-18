@@ -2,7 +2,7 @@ Bundle-ActivationPolicy: lazy
 Bundle-ClassPath: .
 Manifest-Version: 1.0
 Bundle-Vendor: nuxeo.labs.folderdrop
-Bundle-Version: 2025.6.0
+Bundle-Version: 2025.7.0
 Bundle-Name: nuxeo-labs-folder-drop-core
 Bundle-ManifestVersion: 2
 Bundle-SymbolicName: nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core;singleton=true

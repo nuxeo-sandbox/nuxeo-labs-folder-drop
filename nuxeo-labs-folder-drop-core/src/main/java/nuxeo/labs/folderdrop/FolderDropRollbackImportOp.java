@@ -1,5 +1,5 @@
 /*
- * (C) Copyright 2025 Hyland (http://hyland.com/) and others.
+ * (C) Copyright 2026 Hyland (http://hyland.com/) and others.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -84,6 +84,11 @@ public class FolderDropRollbackImportOp {
      */
     public static final String PROP_MAX_AGE_SECONDS = "org.nuxeo.folderDrop.rollbackMaxAgeInSeconds";
 
+    /**
+     * Default value of {@link #PROP_MAX_AGE_SECONDS}.
+     *
+     * @since 2025.6
+     */
     public static final long DEFAULT_MAX_AGE_SECONDS = 3600L;
 
     /** Number of documents removed per {@code removeDocuments} call. */

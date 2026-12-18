@@ -1,5 +1,5 @@
 /*
- * (C) Copyright 2025 Hyland (http://hyland.com/) and others.
+ * (C) Copyright 2026 Hyland (http://hyland.com/) and others.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -21,6 +21,8 @@ package nuxeo.labs.folderdrop;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+
+import java.io.Serializable;
 
 import jakarta.inject.Inject;
 
@@ -101,7 +103,7 @@ public class TestFolderDropEnforcementListener {
     public void testDeniedMimeTypeIsRejectedWhenEnabled() {
         var doc = newFileWithTitle("movie", "movie.mp4");
         var blob = Blobs.createBlob("not really a movie", "video/mp4", null, "movie.mp4");
-        doc.setPropertyValue("file:content", (java.io.Serializable) blob);
+        doc.setPropertyValue("file:content", (Serializable) blob);
         try {
             session.createDocument(doc);
             session.save();
@@ -117,7 +119,7 @@ public class TestFolderDropEnforcementListener {
     public void testAllowedMimeTypeIsAcceptedWhenEnabled() {
         var doc = newFileWithTitle("doc", "report.pdf");
         var blob = Blobs.createBlob("hello", "application/pdf", null, "report.pdf");
-        doc.setPropertyValue("file:content", (java.io.Serializable) blob);
+        doc.setPropertyValue("file:content", (Serializable) blob);
         doc = session.createDocument(doc);
         session.save();
         assertTrue(session.exists(doc.getRef()));

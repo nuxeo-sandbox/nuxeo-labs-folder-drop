@@ -1,5 +1,5 @@
 /*
- * (C) Copyright 2025 Hyland (http://hyland.com/) and others.
+ * (C) Copyright 2026 Hyland (http://hyland.com/) and others.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -18,6 +18,8 @@
  *     (Code initially generated with the help of OpenCode / Claude Opus)
  */
 package nuxeo.labs.folderdrop;
+
+import static java.lang.Boolean.TRUE;
 
 import org.apache.commons.lang3.StringUtils;
 import org.nuxeo.common.xmap.annotation.XNode;
@@ -90,7 +92,7 @@ public class FolderDropDescriptor {
             return null;
         }
         if (StringUtils.isBlank(filterHiddenFiles)) {
-            return Boolean.TRUE;
+            return TRUE;
         }
         return !"false".equalsIgnoreCase(filterHiddenFiles.trim());
     }

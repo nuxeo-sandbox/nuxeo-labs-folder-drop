@@ -64,7 +64,7 @@ Service exposes `isFilterHiddenFiles()`, `getMimeTypeDenyPatterns()`, `isMimeTyp
 ### Import Done Event
 
 After every drop (success, partial, or aborted), the server fires the `folderDropImportDone` event (constant `FolderDropService.EVENT_IMPORT_DONE`) via the `FolderDrop.NotifyDone` operation. Event context properties:
-- `status` — `"success"`, `"partial"`, `"failed"`, or `"aborted"`
+- `status` — `"success"`, `"partial"`, `"failure"`, or `"aborted"`
 - `parentId` — UUID of the destination container
 - `droppedFolderCount`, `droppedFileCount` — what the user dropped
 - `createdCount` — what was actually created

@@ -1,5 +1,5 @@
 /*
- * (C) Copyright 2025 Hyland (http://hyland.com/) and others.
+ * (C) Copyright 2026 Hyland (http://hyland.com/) and others.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -19,14 +19,14 @@
  */
 package nuxeo.labs.folderdrop;
 
+import static java.util.Collections.synchronizedList;
+
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
 import org.nuxeo.ecm.core.event.Event;
-import org.nuxeo.ecm.core.event.EventContext;
 import org.nuxeo.ecm.core.event.EventListener;
 
 /**
@@ -36,8 +36,7 @@ import org.nuxeo.ecm.core.event.EventListener;
  */
 public class TestFolderDropListener implements EventListener {
 
-    protected static final List<Map<String, Object>> RECEIVED_EVENTS =
-            Collections.synchronizedList(new ArrayList<>());
+    protected static final List<Map<String, Object>> RECEIVED_EVENTS = synchronizedList(new ArrayList<>());
 
     /** Context properties copied out of every captured event. */
     protected static final List<String> CAPTURED_PROPERTIES = List.of("status", "parentId", "droppedFolderCount",
@@ -48,9 +47,9 @@ public class TestFolderDropListener implements EventListener {
         if (!FolderDropService.EVENT_IMPORT_DONE.equals(event.getName())) {
             return;
         }
-        EventContext ctx = event.getContext();
+        var ctx = event.getContext();
         // HashMap, not Map.of: failedItem / failedMessage are null on success and Map.of rejects nulls.
-        Map<String, Object> captured = new HashMap<>();
+        var captured = new HashMap<String, Object>();
         for (var key : CAPTURED_PROPERTIES) {
             captured.put(key, ctx.getProperty(key));
         }

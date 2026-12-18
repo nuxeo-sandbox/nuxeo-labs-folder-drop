@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <fragment version="1">
-	
+
   <require>org.nuxeo.web.ui</require>
 
   <install>

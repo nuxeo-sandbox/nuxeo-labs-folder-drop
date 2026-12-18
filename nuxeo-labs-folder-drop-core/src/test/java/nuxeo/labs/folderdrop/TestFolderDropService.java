@@ -1,5 +1,5 @@
 /*
- * (C) Copyright 2025 Hyland (http://hyland.com/) and others.
+ * (C) Copyright 2026 Hyland (http://hyland.com/) and others.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.UUID;
 
 import jakarta.inject.Inject;
 
@@ -60,43 +61,64 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core")
 public class TestFolderDropService {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    protected static final ObjectMapper MAPPER = new ObjectMapper();
 
-    private static final String TREE_JSON = "["
-            + "{\"name\":\"folder1\",\"relativePath\":\"folder1\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0},"
-            + "{\"name\":\"file1.pdf\",\"relativePath\":\"folder1/file1.pdf\",\"isFolder\":false,\"mimeType\":\"application/pdf\",\"size\":12345,\"batchFileIndex\":0},"
-            + "{\"name\":\"image.png\",\"relativePath\":\"folder1/image.png\",\"isFolder\":false,\"mimeType\":\"image/png\",\"size\":67890,\"batchFileIndex\":1},"
-            + "{\"name\":\"subfolder\",\"relativePath\":\"folder1/subfolder\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0},"
-            + "{\"name\":\"doc.txt\",\"relativePath\":\"folder1/subfolder/doc.txt\",\"isFolder\":false,\"mimeType\":\"text/plain\",\"size\":100,\"batchFileIndex\":2},"
-            + "{\"name\":\"folder2\",\"relativePath\":\"folder2\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0}"
-            + "]";
+    protected static final String TREE_JSON = """
+            [
+              {"name": "folder1", "relativePath": "folder1", "isFolder": true, "mimeType": "", "size": 0},
+              {"name": "file1.pdf", "relativePath": "folder1/file1.pdf", "isFolder": false,
+               "mimeType": "application/pdf", "size": 12345, "batchFileIndex": 0},
+              {"name": "image.png", "relativePath": "folder1/image.png", "isFolder": false,
+               "mimeType": "image/png", "size": 67890, "batchFileIndex": 1},
+              {"name": "subfolder", "relativePath": "folder1/subfolder", "isFolder": true, "mimeType": "", "size": 0},
+              {"name": "doc.txt", "relativePath": "folder1/subfolder/doc.txt", "isFolder": false,
+               "mimeType": "text/plain", "size": 100, "batchFileIndex": 2},
+              {"name": "folder2", "relativePath": "folder2", "isFolder": true, "mimeType": "", "size": 0}
+            ]
+            """;
 
     /** Tree containing a video file (denied by test-deny-patterns.xml). */
-    private static final String TREE_WITH_VIDEO = "["
-            + "{\"name\":\"folder1\",\"relativePath\":\"folder1\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0},"
-            + "{\"name\":\"movie.mp4\",\"relativePath\":\"folder1/movie.mp4\",\"isFolder\":false,\"mimeType\":\"video/mp4\",\"size\":99999,\"batchFileIndex\":0}"
-            + "]";
+    protected static final String TREE_WITH_VIDEO = """
+            [
+              {"name": "folder1", "relativePath": "folder1", "isFolder": true, "mimeType": "", "size": 0},
+              {"name": "movie.mp4", "relativePath": "folder1/movie.mp4", "isFolder": false,
+               "mimeType": "video/mp4", "size": 99999, "batchFileIndex": 0}
+            ]
+            """;
 
     /** Tree containing a hidden file. */
-    private static final String TREE_WITH_HIDDEN = "["
-            + "{\"name\":\"folder1\",\"relativePath\":\"folder1\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0},"
-            + "{\"name\":\".DS_Store\",\"relativePath\":\"folder1/.DS_Store\",\"isFolder\":false,\"mimeType\":\"application/octet-stream\",\"size\":100,\"batchFileIndex\":0},"
-            + "{\"name\":\"file1.pdf\",\"relativePath\":\"folder1/file1.pdf\",\"isFolder\":false,\"mimeType\":\"application/pdf\",\"size\":12345,\"batchFileIndex\":1}"
-            + "]";
+    protected static final String TREE_WITH_HIDDEN = """
+            [
+              {"name": "folder1", "relativePath": "folder1", "isFolder": true, "mimeType": "", "size": 0},
+              {"name": ".DS_Store", "relativePath": "folder1/.DS_Store", "isFolder": false,
+               "mimeType": "application/octet-stream", "size": 100, "batchFileIndex": 0},
+              {"name": "file1.pdf", "relativePath": "folder1/file1.pdf", "isFolder": false,
+               "mimeType": "application/pdf", "size": 12345, "batchFileIndex": 1}
+            ]
+            """;
 
     /** Tree with only clean files (no denied content). */
-    private static final String TREE_CLEAN = "["
-            + "{\"name\":\"folder1\",\"relativePath\":\"folder1\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0},"
-            + "{\"name\":\"file1.pdf\",\"relativePath\":\"folder1/file1.pdf\",\"isFolder\":false,\"mimeType\":\"application/pdf\",\"size\":12345,\"batchFileIndex\":0}"
-            + "]";
+    protected static final String TREE_CLEAN = """
+            [
+              {"name": "folder1", "relativePath": "folder1", "isFolder": true, "mimeType": "", "size": 0},
+              {"name": "file1.pdf", "relativePath": "folder1/file1.pdf", "isFolder": false,
+               "mimeType": "application/pdf", "size": 12345, "batchFileIndex": 0}
+            ]
+            """;
 
     /** Tree with a type already set on folder1 and on image.png, and an explicit null on folder2. */
-    private static final String TREE_WITH_PRESETS = "["
-            + "{\"name\":\"folder1\",\"relativePath\":\"folder1\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0,\"docType\":\"OrderedFolder\"},"
-            + "{\"name\":\"file1.pdf\",\"relativePath\":\"folder1/file1.pdf\",\"isFolder\":false,\"mimeType\":\"application/pdf\",\"size\":12345,\"batchFileIndex\":0},"
-            + "{\"name\":\"image.png\",\"relativePath\":\"folder1/image.png\",\"isFolder\":false,\"mimeType\":\"image/png\",\"size\":67890,\"batchFileIndex\":1,\"docType\":\"Note\"},"
-            + "{\"name\":\"folder2\",\"relativePath\":\"folder2\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0,\"docType\":null}"
-            + "]";
+    protected static final String TREE_WITH_PRESETS = """
+            [
+              {"name": "folder1", "relativePath": "folder1", "isFolder": true, "mimeType": "", "size": 0,
+               "docType": "OrderedFolder"},
+              {"name": "file1.pdf", "relativePath": "folder1/file1.pdf", "isFolder": false,
+               "mimeType": "application/pdf", "size": 12345, "batchFileIndex": 0},
+              {"name": "image.png", "relativePath": "folder1/image.png", "isFolder": false,
+               "mimeType": "image/png", "size": 67890, "batchFileIndex": 1, "docType": "Note"},
+              {"name": "folder2", "relativePath": "folder2", "isFolder": true, "mimeType": "", "size": 0,
+               "docType": null}
+            ]
+            """;
 
     @Inject
     protected CoreSession session;
@@ -504,7 +526,7 @@ public class TestFolderDropService {
           all-zeroes one is the repository root id on a real instance, which makes the test pass
           for the wrong reason (the root is rejected as "not a direct child", not skipped).
         */
-        var unknownId = java.util.UUID.randomUUID().toString();
+        var unknownId = UUID.randomUUID().toString();
         assertFalse(session.exists(new IdRef(unknownId)));
         try (var ctx = new OperationContext(session)) {
             var params = new HashMap<String, Object>();
@@ -645,10 +667,13 @@ public class TestFolderDropService {
     @Test
     @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core:test-callback-chain.xml")
     public void testFoldersOnlyTreeIsResolved() throws IOException {
-        var foldersOnly = "["
-                + "{\"name\":\"folder1\",\"relativePath\":\"folder1\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0},"
-                + "{\"name\":\"subfolder\",\"relativePath\":\"folder1/subfolder\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0}"
-                + "]";
+        var foldersOnly = """
+                [
+                  {"name": "folder1", "relativePath": "folder1", "isFolder": true, "mimeType": "", "size": 0},
+                  {"name": "subfolder", "relativePath": "folder1/subfolder", "isFolder": true, "mimeType": "",
+                   "size": 0}
+                ]
+                """;
         var items = (ArrayNode) MAPPER.readTree(
                 service.resolveTypes(session, foldersOnly, testFolder.getPathAsString()));
         assertEquals(2, items.size());
