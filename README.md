@@ -52,7 +52,7 @@ The types offered for a file are:
 - not hidden in creation (`HiddenInCreation` facet), not in the Web UI import blacklist (`window.nuxeo.importBlacklist`), and not folderish;
 - having the `file` schema, because the file is stored in `file:content`. So `Note` is not offered.
 
-A ⚠️ is displayed on "Automatic" files whose folder does not accept `File` documents: `FileManager.Import` checks the allowed subtypes and the import could fail. Choose a type for them.
+A ⚠️ is displayed on "Automatic" files whose folder does not accept `File` documents: `FileManager.Import` checks the allowed subtypes and the import could fail. Choose a type for them. When a callback chain is configured, the warning says so: the chain may still set a type the folder accepts.
 
 > [!NOTE]
 > Only files can be customized. Folders are always created as `Folder`, or with the type returned by the callback chain.
@@ -476,13 +476,14 @@ An item received with a non-blank `docType` keeps it: it is neither defaulted no
 ```json
 {
   "parentType": "Workspace",
+  "hasCallbackChain": false,
   "parentSubtypes": ["File", "Folder", "Note", "OrderedFolder", "Workspace"],
   "containerSubtypes": {"Folder": ["File", "Folder", "Note", "OrderedFolder"], "OrderedFolder": ["..."]},
   "types": {"File": {"facets": ["..."], "schemas": ["common", "dublincore", "file", "..."]}}
 }
 ```
 
-`parentSubtypes` lists the types allowed in the parent. `containerSubtypes` lists, for each folderish type, the types allowed in a new document of that type: the dropped folders do not exist yet, so the `subtypes` enricher of an existing document cannot be used. Both honor the UI types local configuration of the parent, which new descendants inherit. Types are not filtered on their facets: the caller decides, using `types`.
+`parentSubtypes` lists the types allowed in the parent. `containerSubtypes` lists, for each folderish type, the types allowed in a new document of that type: the dropped folders do not exist yet, so the `subtypes` enricher of an existing document cannot be used. Both honor the UI types local configuration of the parent, which new descendants inherit. Types are not filtered on their facets: the caller decides, using `types`. `hasCallbackChain` tells whether a callback chain may set the type of the files left on "Automatic".
 
 ### Extension Point: `configuration`
 

@@ -303,7 +303,16 @@ Contributors:
       },
 
       // Enter in a text input goes to the next file, like in the Web UI import dialog.
+      // Escape closes the "Apply to..." menu: inside the modal dialog, the overlay manager does not.
       _onKeydown: function(e) {
+        if (e.key === 'Escape') {
+          var menu = this.shadowRoot.querySelector('#applyMenu');
+          if (menu && menu.opened) {
+            menu.close();
+            e.stopPropagation();
+          }
+          return;
+        }
         if (e.key !== 'Enter') {
           return;
         }
@@ -485,30 +494,44 @@ Contributors:
       return classes.join(' ');
     },
 
-    /** Type displayed at the end of a tree line. Folders: only in the editor, once their type is known. */
-    _lineTypeLabel: function(line, _customizations, _folderTypes, _editingProperties) {
+    /**
+     * Type displayed at the end of a tree line. Folders: only in the editor, once their type is known.
+     * The edited file shows the type selected in the editor right away, before it is stored.
+     */
+    _lineTypeLabel: function(line, _customizations, _folderTypes, _editingProperties, _selectedPath, _selectedDocType) {
       if (line.isFolder) {
         if (!_editingProperties || !_folderTypes) {
           return '';
         }
         return this._typeLabel(_folderTypes[line.relativePath] || 'Folder');
       }
-      var custom = _customizations && _customizations[line.relativePath];
-      if (custom) {
-        return this._typeLabel(custom.type);
+      var docType = this._lineDocType(line, _customizations, _editingProperties, _selectedPath, _selectedDocType);
+      if (docType) {
+        return this._typeLabel(docType);
       }
       return _editingProperties ? this.i18n('folderDrop.properties.type.autoShort') : '';
     },
 
-    _lineTypeClass: function(line, _customizations) {
-      var custom = !line.isFolder && _customizations && _customizations[line.relativePath];
+    _lineTypeClass: function(line, _customizations, _editingProperties, _selectedPath, _selectedDocType) {
+      var custom = !line.isFolder
+        && !!this._lineDocType(line, _customizations, _editingProperties, _selectedPath, _selectedDocType);
       return custom ? 'tree-line-type custom' : 'tree-line-type';
     },
 
+    /** Type chosen for a file line, null for "Automatic". The edited file uses the live selection. */
+    _lineDocType: function(line, _customizations, _editingProperties, _selectedPath, _selectedDocType) {
+      if (_editingProperties && line.relativePath === _selectedPath) {
+        return _selectedDocType && _selectedDocType !== this._AUTO_TYPE ? _selectedDocType : null;
+      }
+      var custom = _customizations && _customizations[line.relativePath];
+      return custom ? custom.type : null;
+    },
+
     /** Warning displayed on an "Automatic" file whose folder may refuse the automatic import. */
-    _lineWarning: function(line, _typesInfo, _folderTypes, _customizations, _editingProperties) {
+    _lineWarning: function(line, _typesInfo, _folderTypes, _customizations, _editingProperties, _selectedPath,
+                           _selectedDocType) {
       if (!_editingProperties || line.isFolder || !_typesInfo
-          || (_customizations && _customizations[line.relativePath])) {
+          || this._lineDocType(line, _customizations, _editingProperties, _selectedPath, _selectedDocType)) {
         return '';
       }
       return this._autoWarning(line.relativePath);
@@ -637,14 +660,18 @@ Contributors:
 
     /**
      * FileManager.Import checks the allowed subtypes, so an "Automatic" file fails when its folder
-     * does not accept File. Images, videos... may still be accepted: this is only a warning.
+     * does not accept File. Images, videos... may still be accepted, and a callback chain may set
+     * another type: this is only a warning.
      */
     _autoWarning: function(path) {
       var parentRelPath = this._getParentRelativePath(path);
       if (this._containerSubtypes(parentRelPath).indexOf('File') !== -1) {
         return '';
       }
-      return this.i18n('folderDrop.properties.autoMayFail', this._containerTypeLabel(parentRelPath));
+      var key = this._typesInfo && this._typesInfo.hasCallbackChain
+        ? 'folderDrop.properties.autoMayFail.chain'
+        : 'folderDrop.properties.autoMayFail';
+      return this.i18n(key, this._containerTypeLabel(parentRelPath));
     },
 
     /* ===================================================================

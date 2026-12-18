@@ -57,5 +57,6 @@
   "folderDrop.properties.reset": "R\u00e9initialiser",
   "folderDrop.properties.customized": "- {0} fichier(s) personnalis\u00e9(s) sur {1}",
   "folderDrop.error.setPropertiesFailed": "Impossible de charger les types de document",
-  "folderDrop.error.loadTypeFailed": "Impossible de charger le type de document \"{0}\"."
+  "folderDrop.error.loadTypeFailed": "Impossible de charger le type de document \"{0}\".",
+  "folderDrop.properties.autoMayFail.chain": "Le type de dossier \"{0}\" n'accepte pas les documents File : sauf si les r\u00e8gles du serveur d\u00e9finissent son type, l'import de ce fichier risque d'\u00e9chouer. Choisissez un type."
 }

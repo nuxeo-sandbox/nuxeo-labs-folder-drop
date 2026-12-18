@@ -57,5 +57,6 @@
   "folderDrop.properties.reset": "Reset",
   "folderDrop.properties.customized": "- {0} of {1} file(s) customized",
   "folderDrop.error.setPropertiesFailed": "Could not load the document types",
-  "folderDrop.error.loadTypeFailed": "Could not load the \"{0}\" document type."
+  "folderDrop.error.loadTypeFailed": "Could not load the \"{0}\" document type.",
+  "folderDrop.properties.autoMayFail.chain": "The folder type \"{0}\" does not accept File documents: unless the server rules set its type, the import of this file may fail. Choose a type."
 }

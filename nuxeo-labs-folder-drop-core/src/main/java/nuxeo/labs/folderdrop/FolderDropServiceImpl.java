@@ -555,6 +555,7 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
         var described = new TreeSet<String>();
 
         root.put("parentType", parent.getType());
+        root.put("hasCallbackChain", hasCallbackChain());
         var parentSubtypes = new TreeSet<>(UITypesConfigurationConstants.computeSubtypes(parent));
         parentSubtypes.forEach(root.putArray("parentSubtypes")::add);
         described.addAll(parentSubtypes);

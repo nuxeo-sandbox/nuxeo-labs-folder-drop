@@ -139,10 +139,10 @@ Contributors:
                 </template>
                 <span class="tree-line-end">
                   <span class="tree-line-warning"
-                        title$="[[_lineWarning(line, _typesInfo, _folderTypes, _customizations, _editingProperties)]]"
-                        hidden$="[[!_lineWarning(line, _typesInfo, _folderTypes, _customizations, _editingProperties)]]">⚠️</span>
-                  <span class$="[[_lineTypeClass(line, _customizations)]]"
-                        hidden$="[[!_lineTypeLabel(line, _customizations, _folderTypes, _editingProperties)]]">[[_lineTypeLabel(line, _customizations, _folderTypes, _editingProperties)]]</span>
+                        title$="[[_lineWarning(line, _typesInfo, _folderTypes, _customizations, _editingProperties, _selectedPath, _selectedDocType)]]"
+                        hidden$="[[!_lineWarning(line, _typesInfo, _folderTypes, _customizations, _editingProperties, _selectedPath, _selectedDocType)]]">⚠️</span>
+                  <span class$="[[_lineTypeClass(line, _customizations, _editingProperties, _selectedPath, _selectedDocType)]]"
+                        hidden$="[[!_lineTypeLabel(line, _customizations, _folderTypes, _editingProperties, _selectedPath, _selectedDocType)]]">[[_lineTypeLabel(line, _customizations, _folderTypes, _editingProperties, _selectedPath, _selectedDocType)]]</span>
                 </span>
               </div>
             </template>
@@ -262,13 +262,6 @@ Contributors:
           [[_closeButtonLabel]]
         </paper-button>
 
-        <!-- Back to the compact view (visible only in the "Set properties" editor) -->
-        <template is="dom-if" if="[[_editingProperties]]">
-          <paper-button on-tap="_onBackClicked">
-            [[i18n('folderDrop.dialog.back')]]
-          </paper-button>
-        </template>
-
         <!-- Stop upload (visible only while uploading) -->
         <template is="dom-if" if="[[_showStopButton(_uploading)]]">
           <paper-button on-tap="_onStopClicked" disabled="[[_stopRequested]]">
@@ -276,17 +269,27 @@ Contributors:
           </paper-button>
         </template>
 
-        <!-- Set properties (only with the with-set-properties attribute) -->
-        <template is="dom-if" if="[[_showSetPropertiesButton(withSetProperties, _hasTree, _canUpload, _editingProperties, _uploading, _allNodes)]]">
-          <paper-button on-tap="_onSetPropertiesClicked">
-            [[i18n('folderDrop.dialog.setProperties')]]
-          </paper-button>
-        </template>
+        <!-- Grouped on the right, like "Add properties" / "Create" in the Web UI import dialog -->
+        <div class="buttons-end">
+          <!-- Back to the compact view (visible only in the "Set properties" editor) -->
+          <template is="dom-if" if="[[_editingProperties]]">
+            <paper-button on-tap="_onBackClicked">
+              [[i18n('folderDrop.dialog.back')]]
+            </paper-button>
+          </template>
 
-        <!-- Upload button -->
-        <paper-button class="primary" on-tap="_onUploadClicked" disabled="[[!_canUpload]]" hidden="[[!_hasTree]]">
-          [[i18n('folderDrop.dialog.upload')]]
-        </paper-button>
+          <!-- Set properties (only with the with-set-properties attribute) -->
+          <template is="dom-if" if="[[_showSetPropertiesButton(withSetProperties, _hasTree, _canUpload, _editingProperties, _uploading, _allNodes)]]">
+            <paper-button on-tap="_onSetPropertiesClicked">
+              [[i18n('folderDrop.dialog.setProperties')]]
+            </paper-button>
+          </template>
+
+          <!-- Upload button -->
+          <paper-button class="primary" on-tap="_onUploadClicked" disabled="[[!_canUpload]]" hidden="[[!_hasTree]]">
+            [[i18n('folderDrop.dialog.upload')]]
+          </paper-button>
+        </div>
       </div>
     </nuxeo-dialog>
 

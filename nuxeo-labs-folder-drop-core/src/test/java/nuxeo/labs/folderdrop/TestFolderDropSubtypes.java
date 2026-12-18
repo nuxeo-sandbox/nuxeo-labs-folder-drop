@@ -90,6 +90,7 @@ public class TestFolderDropSubtypes {
         var json = MAPPER.readTree(service.getSubtypes(session, folder));
 
         assertEquals("Folder", json.get("parentType").asText());
+        assertFalse(json.get("hasCallbackChain").asBoolean());
 
         var parentSubtypes = toList(json.get("parentSubtypes"));
         assertTrue(parentSubtypes.toString(), parentSubtypes.contains("File"));
@@ -111,6 +112,15 @@ public class TestFolderDropSubtypes {
         assertFalse(toList(types.get("File").get("facets")).contains("Folderish"));
         assertTrue(toList(types.get("Folder").get("facets")).contains("Folderish"));
         assertTrue(types.has("Workspace"));
+    }
+
+    @Test
+    @Deploy("org.nuxeo.ecm.automation.scripting")
+    @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core:test-callback-chain.xml")
+    public void testSubtypesTellWhenACallbackChainIsConfigured() throws IOException {
+        var folder = create("folder-chain", "Folder");
+        var json = MAPPER.readTree(service.getSubtypes(session, folder));
+        assertTrue(json.get("hasCallbackChain").asBoolean());
     }
 
     @Test

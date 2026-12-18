@@ -177,6 +177,7 @@ public interface FolderDropService {
      * <pre>
      * {
      *   "parentType": "Workspace",
+     *   "hasCallbackChain": false,
      *   "parentSubtypes": ["File", "Folder", "Note", ...],
      *   "containerSubtypes": {"Folder": ["File", "Folder", ...], "OrderedFolder": [...], ...},
      *   "types": {"File": {"facets": [...], "schemas": [...]}, ...}
@@ -186,6 +187,8 @@ public interface FolderDropService {
      * lists, for every folderish type allowing at least one subtype, the types allowed in a new document
      * of that type created below {@code parent}. Both honor the UI types local configuration in effect at
      * {@code parent}, which new descendants inherit. {@code types} describes every type listed in either.
+     * {@code hasCallbackChain} tells whether a callback chain may set the type of the items left on
+     * "Automatic".
      * <p>
      * Types are not filtered on their facets ({@code HiddenInCreation}, {@code Folderish}...): the caller
      * decides, using {@code types}.
