@@ -22,6 +22,7 @@ package nuxeo.labs.folderdrop;
 import java.util.List;
 
 import org.nuxeo.ecm.core.api.CoreSession;
+import org.nuxeo.ecm.core.api.DocumentModel;
 
 /**
  * Service interface for the FolderDrop plugin.
@@ -148,6 +149,11 @@ public interface FolderDropService {
      * For default behavior (no callback): folders get "Folder", files get null.
      * With a callback chain: the chain determines the docType for each item.
      * <p>
+     * An item received with a non-blank "docType" keeps it: it is neither defaulted nor passed to the
+     * callback chain (since 2025.7). This is how the Web UI sends the types the user chose in the
+     * "Set properties" editor, and the folder types it already resolved before the upload. The type
+     * must exist, and must be folderish for a folder.
+     * <p>
      * Before resolving types, the method enforces the {@code maxFiles} /
      * {@code maxTotalSizeInBytes} limits and validates items against the configured
      * file filters (hidden files, MIME type deny patterns). Any violation raises a
@@ -164,4 +170,30 @@ public interface FolderDropService {
      * @return JSON array with docType populated
      */
     String resolveTypes(CoreSession session, String treeJson, String parentPath);
+
+    /**
+     * Returns, as a JSON string, the document types that can be created at every level of a tree dropped
+     * into {@code parent}:
+     * <pre>
+     * {
+     *   "parentType": "Workspace",
+     *   "parentSubtypes": ["File", "Folder", "Note", ...],
+     *   "containerSubtypes": {"Folder": ["File", "Folder", ...], "OrderedFolder": [...], ...},
+     *   "types": {"File": {"facets": [...], "schemas": [...]}, ...}
+     * }
+     * </pre>
+     * {@code parentSubtypes} lists the types allowed in {@code parent} itself. {@code containerSubtypes}
+     * lists, for every folderish type allowing at least one subtype, the types allowed in a new document
+     * of that type created below {@code parent}. Both honor the UI types local configuration in effect at
+     * {@code parent}, which new descendants inherit. {@code types} describes every type listed in either.
+     * <p>
+     * Types are not filtered on their facets ({@code HiddenInCreation}, {@code Folderish}...): the caller
+     * decides, using {@code types}.
+     *
+     * @param session the core session
+     * @param parent the container the tree is dropped into
+     * @return the JSON description
+     * @since 2025.7
+     */
+    String getSubtypes(CoreSession session, DocumentModel parent);
 }

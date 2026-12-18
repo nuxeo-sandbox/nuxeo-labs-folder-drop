@@ -90,6 +90,14 @@ public class TestFolderDropService {
             + "{\"name\":\"file1.pdf\",\"relativePath\":\"folder1/file1.pdf\",\"isFolder\":false,\"mimeType\":\"application/pdf\",\"size\":12345,\"batchFileIndex\":0}"
             + "]";
 
+    /** Tree with a type already set on folder1 and on image.png, and an explicit null on folder2. */
+    private static final String TREE_WITH_PRESETS = "["
+            + "{\"name\":\"folder1\",\"relativePath\":\"folder1\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0,\"docType\":\"OrderedFolder\"},"
+            + "{\"name\":\"file1.pdf\",\"relativePath\":\"folder1/file1.pdf\",\"isFolder\":false,\"mimeType\":\"application/pdf\",\"size\":12345,\"batchFileIndex\":0},"
+            + "{\"name\":\"image.png\",\"relativePath\":\"folder1/image.png\",\"isFolder\":false,\"mimeType\":\"image/png\",\"size\":67890,\"batchFileIndex\":1,\"docType\":\"Note\"},"
+            + "{\"name\":\"folder2\",\"relativePath\":\"folder2\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0,\"docType\":null}"
+            + "]";
+
     @Inject
     protected CoreSession session;
 
@@ -605,6 +613,71 @@ public class TestFolderDropService {
             assertTrue(e.getMessage().contains("Callback chain"));
             assertTrue(e.getMessage().contains("failed for item"));
             assertTrue(e.getMessage().contains("Custom validation error"));
+        }
+    }
+
+    // ==================== Preset docType Tests ====================
+
+    @Test
+    public void testPresetDocTypesAreKeptWithoutCallback() throws IOException {
+        var items = (ArrayNode) MAPPER.readTree(
+                service.resolveTypes(session, TREE_WITH_PRESETS, testFolder.getPathAsString()));
+        assertEquals(4, items.size());
+        assertEquals("OrderedFolder", items.get(0).get("docType").asText());
+        assertTrue(items.get(1).get("docType").isNull());
+        assertEquals("Note", items.get(2).get("docType").asText());
+        // An explicit null is not a preset: the default applies.
+        assertEquals("Folder", items.get(3).get("docType").asText());
+    }
+
+    @Test
+    @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core:test-callback-chain.xml")
+    public void testPresetDocTypesSkipTheCallbackChain() throws IOException {
+        var items = (ArrayNode) MAPPER.readTree(
+                service.resolveTypes(session, TREE_WITH_PRESETS, testFolder.getPathAsString()));
+        // The test chain would return Workspace for folders and Picture for image/*.
+        assertEquals("OrderedFolder", items.get(0).get("docType").asText());
+        assertEquals("File", items.get(1).get("docType").asText());
+        assertEquals("Note", items.get(2).get("docType").asText());
+        assertEquals("Workspace", items.get(3).get("docType").asText());
+    }
+
+    @Test
+    @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core:test-callback-chain.xml")
+    public void testFoldersOnlyTreeIsResolved() throws IOException {
+        var foldersOnly = "["
+                + "{\"name\":\"folder1\",\"relativePath\":\"folder1\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0},"
+                + "{\"name\":\"subfolder\",\"relativePath\":\"folder1/subfolder\",\"isFolder\":true,\"mimeType\":\"\",\"size\":0}"
+                + "]";
+        var items = (ArrayNode) MAPPER.readTree(
+                service.resolveTypes(session, foldersOnly, testFolder.getPathAsString()));
+        assertEquals(2, items.size());
+        assertEquals("Workspace", items.get(0).get("docType").asText());
+        assertEquals("Workspace", items.get(1).get("docType").asText());
+    }
+
+    @Test
+    public void testUnknownPresetDocTypeIsRejected() {
+        var tree = "[{\"name\":\"file1.pdf\",\"relativePath\":\"file1.pdf\",\"isFolder\":false,"
+                + "\"mimeType\":\"application/pdf\",\"size\":10,\"batchFileIndex\":0,\"docType\":\"NoSuchType\"}]";
+        try {
+            service.resolveTypes(session, tree, testFolder.getPathAsString());
+            fail("Expected NuxeoException for an unknown document type");
+        } catch (NuxeoException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("unknown document type 'NoSuchType'"));
+            assertTrue(e.getMessage(), e.getMessage().contains("file1.pdf"));
+        }
+    }
+
+    @Test
+    public void testNonFolderishPresetDocTypeForFolderIsRejected() {
+        var tree = "[{\"name\":\"folder1\",\"relativePath\":\"folder1\",\"isFolder\":true,"
+                + "\"mimeType\":\"\",\"size\":0,\"docType\":\"File\"}]";
+        try {
+            service.resolveTypes(session, tree, testFolder.getPathAsString());
+            fail("Expected NuxeoException for a non-folderish folder type");
+        } catch (NuxeoException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("'File' is not folderish"));
         }
     }
 }

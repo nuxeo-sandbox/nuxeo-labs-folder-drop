@@ -19,13 +19,19 @@
  */
 package nuxeo.labs.folderdrop;
 
+import static org.nuxeo.ecm.platform.types.localconfiguration.UITypesConfigurationConstants.UI_TYPES_CONFIGURATION_FACET;
+
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeSet;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -36,8 +42,14 @@ import org.nuxeo.ecm.automation.AutomationService;
 import org.nuxeo.ecm.automation.OperationContext;
 import org.nuxeo.ecm.automation.OperationException;
 import org.nuxeo.ecm.core.api.CoreSession;
+import org.nuxeo.ecm.core.api.DocumentModel;
 import org.nuxeo.ecm.core.api.NuxeoException;
 import org.nuxeo.ecm.core.api.PathRef;
+import org.nuxeo.ecm.core.api.localconfiguration.LocalConfigurationService;
+import org.nuxeo.ecm.core.schema.DocumentType;
+import org.nuxeo.ecm.core.schema.SchemaManager;
+import org.nuxeo.ecm.platform.types.localconfiguration.UITypesConfiguration;
+import org.nuxeo.ecm.platform.types.localconfiguration.UITypesConfigurationConstants;
 import org.nuxeo.runtime.api.Framework;
 import org.nuxeo.runtime.model.ComponentContext;
 import org.nuxeo.runtime.model.ComponentInstance;
@@ -280,6 +292,7 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
             // Re-check the drop limits and the file filters server-side.
             validateLimits(items);
             validateFilters(items);
+            validatePresetDocTypes(items);
 
             if (!hasCallbackChain()) {
                 return resolveDefaults(items);
@@ -380,13 +393,61 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
     }
 
     /**
+     * Returns the non-blank "docType" an item was received with, or null when it has none.
+     *
+     * @since 2025.7
+     */
+    protected static String getPresetDocType(ObjectNode obj) {
+        var node = obj.get("docType");
+        if (node == null || !node.isTextual() || StringUtils.isBlank(node.asText())) {
+            return null;
+        }
+        return node.asText();
+    }
+
+    /**
+     * Checks the types items were received with: they must exist, and be folderish for a folder.
+     * Catching this here gives one clear message before anything is created, instead of a failure in
+     * the middle of the import.
+     *
+     * @since 2025.7
+     */
+    protected void validatePresetDocTypes(ArrayNode items) {
+        var schemaManager = Framework.getService(SchemaManager.class);
+        var rejectedItems = new ArrayList<String>();
+        for (int i = 0; i < items.size(); i++) {
+            if (!(items.get(i) instanceof ObjectNode obj)) {
+                continue;
+            }
+            var preset = getPresetDocType(obj);
+            if (preset == null) {
+                continue;
+            }
+            var relativePath = obj.path("relativePath").asText(obj.path("name").asText(""));
+            var docType = schemaManager.getDocumentType(preset);
+            if (docType == null) {
+                rejectedItems.add(relativePath + " (unknown document type '" + preset + "')");
+            } else if (obj.path("isFolder").asBoolean(false) && !docType.isFolder()) {
+                rejectedItems.add(relativePath + " (document type '" + preset + "' is not folderish)");
+            }
+        }
+        if (!rejectedItems.isEmpty()) {
+            throw new NuxeoException("Invalid document types: " + rejectedItems);
+        }
+    }
+
+    /**
      * Resolves types using defaults: folders get "Folder", files get null (FileManager.Import).
+     * Items received with a docType keep it.
      */
     protected String resolveDefaults(ArrayNode items) {
         for (int i = 0; i < items.size(); i++) {
             var item = items.get(i);
             if (!(item instanceof ObjectNode obj)) {
                 throw new NuxeoException("Invalid tree item at index %d: expected a JSON object".formatted(i));
+            }
+            if (getPresetDocType(obj) != null) {
+                continue;
             }
             var isFolder = obj.path("isFolder").asBoolean(false);
             if (isFolder) {
@@ -404,6 +465,8 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
      * The chain receives the parent document as input and item properties as parameters.
      * It must set the context variable {@link #CALLBACK_RESULT_CTX_VAR} to a JSON string
      * like {@code {"docType": "MyType"}}.
+     * <p>
+     * Items received with a docType keep it and are not passed to the chain.
      */
     protected String resolveWithCallback(CoreSession session, ArrayNode items, String parentPath) {
         var chainId = getCallbackChain();
@@ -414,6 +477,9 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
             var item = items.get(i);
             if (!(item instanceof ObjectNode obj)) {
                 throw new NuxeoException("Invalid tree item at index %d: expected a JSON object".formatted(i));
+            }
+            if (getPresetDocType(obj) != null) {
+                continue;
             }
             var name = obj.path("name").asText("");
             var isFolder = obj.path("isFolder").asBoolean(false);
@@ -475,5 +541,53 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
         } else {
             obj.putNull("docType");
         }
+    }
+
+    @Override
+    public String getSubtypes(CoreSession session, DocumentModel parent) {
+        var schemaManager = Framework.getService(SchemaManager.class);
+        // Inherited by every document created below parent, so it applies to the whole dropped tree.
+        var uiTypesConfiguration = Framework.getService(LocalConfigurationService.class)
+                                            .getConfiguration(UITypesConfiguration.class,
+                                                    UI_TYPES_CONFIGURATION_FACET, parent);
+
+        var root = OBJECT_MAPPER.createObjectNode();
+        var described = new TreeSet<String>();
+
+        root.put("parentType", parent.getType());
+        var parentSubtypes = new TreeSet<>(UITypesConfigurationConstants.computeSubtypes(parent));
+        parentSubtypes.forEach(root.putArray("parentSubtypes")::add);
+        described.addAll(parentSubtypes);
+
+        var containers = root.putObject("containerSubtypes");
+        var folderishTypes = Arrays.stream(schemaManager.getDocumentTypes())
+                                   .filter(DocumentType::isFolder)
+                                   .sorted(Comparator.comparing(DocumentType::getName))
+                                   .toList();
+        for (var type : folderishTypes) {
+            Collection<String> allowed = new ArrayList<>(type.getAllowedSubtypes());
+            if (uiTypesConfiguration != null) {
+                allowed = uiTypesConfiguration.filterSubTypes(allowed);
+            }
+            if (allowed.isEmpty()) {
+                continue;
+            }
+            var sorted = new TreeSet<>(allowed);
+            sorted.forEach(containers.putArray(type.getName())::add);
+            described.addAll(sorted);
+        }
+
+        var types = root.putObject("types");
+        for (var name : described) {
+            var type = schemaManager.getDocumentType(name);
+            if (type == null) {
+                continue;
+            }
+            var node = types.putObject(name);
+            new TreeSet<>(type.getFacets()).forEach(node.putArray("facets")::add);
+            new TreeSet<>(Arrays.asList(type.getSchemaNames())).forEach(node.putArray("schemas")::add);
+        }
+
+        return root.toString();
     }
 }

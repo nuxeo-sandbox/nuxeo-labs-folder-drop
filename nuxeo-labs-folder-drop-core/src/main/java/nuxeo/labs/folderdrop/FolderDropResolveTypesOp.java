@@ -43,6 +43,9 @@ import org.nuxeo.runtime.api.Framework;
  * If a callback chain is configured, it is called for each item to determine
  * the document type.
  * <p>
+ * Items received with a non-blank "docType" keep it: they are neither defaulted nor passed to the
+ * callback chain (since 2025.7).
+ * <p>
  * This FolderDrop.ResolveTypes operation is mainly an internal operation. Developers
  * can still override it if they need to tune the behavior without changing the whole
  * plugin. Just create an operation of the same ID and make sure to deploy it after

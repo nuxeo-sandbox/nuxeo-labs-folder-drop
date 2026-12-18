@@ -50,7 +50,7 @@ import org.nuxeo.runtime.test.runner.FeaturesRunner;
 import org.nuxeo.runtime.test.runner.TransactionalFeature;
 
 /**
- * Permission checks of the three FolderDrop operations, exercised with a non-privileged user.
+ * Permission checks of the FolderDrop operations, exercised with a non-privileged user.
  * <p>
  * Every other test class runs as Administrator, which grants everything and therefore proves nothing
  * about the {@code ADD_CHILDREN} guards. This class is the one that does.
@@ -173,6 +173,33 @@ public class TestFolderDropSecurity {
         grant(SecurityConstants.READ_WRITE);
         runAsUser(FolderDropNotifyDoneOp.ID, notifyDoneParams());
         assertTrue(TestFolderDropListener.getReceivedEvents().size() == 1);
+    }
+
+    // ==================== FolderDrop.GetSubtypes ====================
+
+    protected HashMap<String, Object> getSubtypesParams() {
+        var params = new HashMap<String, Object>();
+        params.put("parentId", testFolder.getId());
+        return params;
+    }
+
+    @Test
+    public void testGetSubtypesIsDeniedWithoutAddChildren() {
+        grant(SecurityConstants.READ);
+        try {
+            runAsUser(FolderDropGetSubtypesOp.ID, getSubtypesParams());
+            fail("Expected a DocumentSecurityException: the user only has Read");
+        } catch (OperationException | NuxeoException e) {
+            var message = getRootMessage(e);
+            assertTrue(message, message.contains(SecurityConstants.ADD_CHILDREN));
+            assertTrue(message, message.contains(USER));
+        }
+    }
+
+    @Test
+    public void testGetSubtypesIsAllowedWithAddChildren() throws OperationException {
+        grant(SecurityConstants.READ_WRITE);
+        assertNotNull(runAsUser(FolderDropGetSubtypesOp.ID, getSubtypesParams()));
     }
 
     // ==================== FolderDrop.RollbackImport ====================
