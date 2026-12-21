@@ -2,10 +2,24 @@
 
 ## TL;DR
 
-Drag-and-drop folder import for Nuxeo Web UI (LTS 2025). Drop folders from your desktop onto any Folderish document to create the full hierarchy in Nuxeo. Supports S3 direct upload, configurable file filtering, custom document type resolution via callback chain, and a server-side event on completion. Users can optionally choose the document type and set the properties of each file before uploading (**Set properties**, like the Web UI import dialog). Includes a Stop button that pauses the import and lets the user keep or permanently delete what was already created.
+Drag-and-drop folder import for Nuxeo Web UI (LTS 2025):
+
+* Drop folders from your desktop onto any Folderish document to create the full hierarchy in Nuxeo.
+* Supports:
+  * S3 direct upload
+  * Configurable file filtering
+  * Custom document type resolution via callback chain
+  * Server-side event on completion.
+  * Users can optionally choose the document type and set the properties of each file before uploading (**Set properties**, like the Web UI import dialog).
+  * Includes a Stop button that pauses the import and lets the user keep or permanently delete what was already created.
 
 > [!IMPORTANT]
 > This plugin is not for mass import. See [Scope and Use Cases](#scope-and-use-cases).
+
+> [!IMPORTANT]
+> This is a **Nuxeo Presales Sandbox plugin**: it is not part of the Nuxeo Platform and it is **not
+> supported**. If you need the feature, **we strongly recommend that a Nuxeo Partner forks the code
+> and takes ownership** (tuning, maintenance, support).
 
 ## Description
 

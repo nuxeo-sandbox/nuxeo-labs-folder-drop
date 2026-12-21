@@ -2,9 +2,7 @@
 <package type="addon" name="nuxeo-labs-folder-drop" version="@VERSION@">
   <title>Nuxeo Labs Folder Drop</title>
   <description>
-    <p>Drag-and-drop folder import for Nuxeo Web UI. Drop a folder from your desktop
-    and its content is imported into Nuxeo preserving the folder hierarchy.
-    Supports an optional callback automation chain to customize the document types created.</p>
+    <p>Drag-and-drop folder import for Nuxeo Web UI. Drop a folder from your desktop and its content is imported into Nuxeo preserving the folder hierarchy. Supports an optional callback automation chain to customize the document types created.</p>
   </description>
   <vendor>Hyland</vendor>
   <installer restart="true" />
