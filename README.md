@@ -79,6 +79,9 @@ A ⚠️ is displayed on "Automatic" files whose folder does not accept `File` d
 > [!NOTE]
 > Only files can be customized. Folders are always created as `Folder`, or with the type returned by the callback chain.
 
+> [!NOTE]
+> Only the title and the properties the user changed are sent when the documents are created. Default values, including those set by an `emptyDocumentModelCreated` listener, are computed again by the server for each document. So a listener using `Fn.getNextId()` gives each document its own value, even after **Apply to...**. The value displayed in the editor is only a preview.
+
 The **Set properties** button is displayed by default. To hide it, override the button contribution without the `with-set-properties` attribute, see [Customizing the Action Button](#customizing-the-action-button).
 
 ### 4. Upload

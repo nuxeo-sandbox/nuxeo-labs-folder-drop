@@ -367,7 +367,9 @@ Contributors:
       /**
        * relativePath -> {type, properties} of every customized file. Keyed by path, NOT stored on
        * _items: _resolveTypes rebuilds the items sent to the server, so a flag on _items is lost.
-       * Always reassigned (never mutated) so the bindings depending on it are re-evaluated.
+       * properties holds the title and the values the user changed only, never the defaults: see
+       * _editedProperties. Always reassigned (never mutated) so the bindings depending on it are
+       * re-evaluated.
        */
       _customizations: {
         type: Object,
@@ -1027,6 +1029,9 @@ Contributors:
     /**
      * Properties the user changed in the editor: those that differ from the type's default values.
      * With "Automatic" selected, only the title (the file name) is carried.
+     * Only these are stored and sent: the REST creation fires emptyDocumentModelCreated again, so
+     * the server computes the defaults for each document (e.g. a listener calling Fn.getNextId()).
+     * Sending the cached defaults would give the same value to every document.
      */
     _editedProperties: function() {
       var doc = this._editorDocument;
@@ -1062,11 +1067,13 @@ Contributors:
           if (!valid) {
             return false;
           }
+          var properties = self._editedProperties();
+          properties['dc:title'] = self._editorDocument.properties['dc:title'];
           self._setCustomization(path, {
             type: docType,
             // Lossy JSON clone on purpose, like the Web UI import dialog (WEBUI-2249): the layout
             // widgets may leave non-cloneable values in the document.
-            properties: JSON.parse(JSON.stringify(self._editorDocument.properties))
+            properties: JSON.parse(JSON.stringify(properties))
           });
           return true;
         });
@@ -1202,7 +1209,7 @@ Contributors:
       return custom ? custom.type : null;
     },
 
-    /** Properties set in the editor for a file created with docType, or null. */
+    /** Title and properties changed in the editor for a file created with docType, or null. */
     _customPropertiesFor: function(item, docType) {
       var custom = this._customizations && this._customizations[item.relativePath];
       if (!custom || custom.type !== docType) {
