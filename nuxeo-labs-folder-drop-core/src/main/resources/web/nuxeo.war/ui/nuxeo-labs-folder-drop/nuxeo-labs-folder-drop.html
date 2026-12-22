@@ -242,14 +242,14 @@ Contributors:
         <template is="dom-if" if="[[!_rollingBack]]">
           <div>[[_stopConfirmBody(_createdCount)]]</div>
           <div class="stop-confirm-buttons">
-            <paper-button on-tap="_onConfirmStopResume" raised>
+            <paper-button on-tap="_onConfirmStopResume" autofocus>
               [[i18n('folderDrop.dialog.confirmStop.resume')]]
             </paper-button>
-            <paper-button on-tap="_onConfirmStopKeep" raised>
+            <paper-button class="secondary" on-tap="_onConfirmStopKeep">
               [[_stopKeepLabel(_createdCount)]]
             </paper-button>
             <template is="dom-if" if="[[_canRollback(_createdCount)]]">
-              <paper-button on-tap="_onConfirmStopDelete" raised>
+              <paper-button class="secondary" on-tap="_onConfirmStopDelete">
                 [[i18n('folderDrop.dialog.confirmStop.stopDelete')]]
               </paper-button>
             </template>

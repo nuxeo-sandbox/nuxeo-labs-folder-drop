@@ -33,7 +33,7 @@ This would require the client to collect all document UUIDs during creation (som
 
 ## Shared Dialog Element
 
-The two upload elements (`nuxeo-labs-folder-drop` and `nuxeo-labs-folder-drop-s3`) duplicate ~200 lines of almost identical dialog HTML (drop zone, tree preview, "Set properties" editor pane, warnings, progress phases, messages, buttons, Stop confirmation dialog). Only the upload progress part differs on purpose; the styling of the Stop confirmation buttons has already drifted apart between the two elements. A shared `nuxeo-labs-folder-drop-dialog` element could own this markup and all associated properties, with each outer element reduced to just the action button and its `_uploadFiles()` implementation. This would eliminate the risk of changing the dialog UI in one element and forgetting the other.
+The two upload elements (`nuxeo-labs-folder-drop` and `nuxeo-labs-folder-drop-s3`) duplicate ~200 lines of almost identical dialog HTML (drop zone, tree preview, "Set properties" editor pane, warnings, progress phases, messages, buttons, Stop confirmation dialog). Only the upload progress part differs. A shared `nuxeo-labs-folder-drop-dialog` element could own this markup and all associated properties, with each outer element reduced to just the action button and its `_uploadFiles()` implementation. This would eliminate the risk of changing the dialog UI in one element and forgetting the other.
 
 However, this adds significant complexity: property forwarding or event wiring between parent and child elements, Polymer 2 slot/binding constraints, and harder debugging. Given the duplication is purely declarative HTML with no logic, the trade-off may not be worthwhile unless a third upload variant is added.
 
