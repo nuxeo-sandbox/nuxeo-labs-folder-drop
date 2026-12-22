@@ -1386,23 +1386,9 @@ Contributors:
 
         // Determine status: partial if some docs were created, failure otherwise
         var status = self._createdCount > 0 ? 'partial' : 'failure';
-        // Extract the server error message from the response body if available
-        var errorPromise;
-        if (err.response && typeof err.response.json === 'function') {
-          errorPromise = err.response.json().then(function(body) {
-            return body && body.message ? body.message : (err.message || String(err));
-          }).catch(function() {
-            return err.message || String(err);
-          });
-        } else {
-          errorPromise = Promise.resolve(err.message || String(err));
-        }
-        errorPromise.then(function(failedMessage) {
-          var firstLine = failedMessage.split('\n')[0];
-          if (firstLine.length > 200) {
-            firstLine = firstLine.substring(0, 200) + '...';
-          }
-          self._errorMessage = self.i18n('folderDrop.error.importFailed') + ': ' + firstLine;
+        // The full server message goes to the event, its first line to the dialog
+        self._errorMessageOf(err).then(function(failedMessage) {
+          self._errorMessage = self.i18n('folderDrop.error.importFailed') + ': ' + self._errorLine(failedMessage);
           // Notify failure (best-effort)
           self._notifyDone(status, self._currentItemPath, failedMessage);
         });
@@ -1669,6 +1655,55 @@ Contributors:
     /* ===================================================================
      * Utilities
      * =================================================================== */
+
+    /** The message of a failed request: the server's when there is one, as a Promise. */
+    _errorMessageOf: function(err) {
+      var self = this;
+      if (err && err.response && typeof err.response.text === 'function') {
+        return err.response.text().then(function(text) {
+          return self._serverMessage(text) || err.message || String(err);
+        }).catch(function() {
+          return err.message || String(err);
+        });
+      }
+      return Promise.resolve((err && err.message) || String(err));
+    },
+
+    /**
+     * The "message" of a server error body, or null. When stack traces are enabled (dev mode), a long one
+     * may arrive truncated and the JSON does not parse: "message" comes first, so it is extracted by hand.
+     */
+    _serverMessage: function(text) {
+      try {
+        var body = JSON.parse(text);
+        return (body && body.message) || null;
+      } catch (e) {
+        var match = /"message"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(text || '');
+        if (!match) {
+          return null;
+        }
+        try {
+          return JSON.parse('"' + match[1] + '"');
+        } catch (e2) {
+          return match[1];
+        }
+      }
+    },
+
+    /** First line of an error message, without the automation prefixes, cut at 200 characters. */
+    _errorLine: function(message) {
+      // Automation prefixes the actual error with "Failed to invoke operation: <id>, " (twice)
+      var line = String(message).split('\n')[0].replace(/^(Failed to invoke operation:? [\w.-]+, )+/, '');
+      return line.length > 200 ? line.substring(0, 200) + '...' : line;
+    },
+
+    /** First line of the message of a failed request, as a Promise. */
+    _errorText: function(err) {
+      var self = this;
+      return this._errorMessageOf(err).then(function(message) {
+        return self._errorLine(message);
+      });
+    },
 
     /**
      * Fires the folderDropImportDone event via the FolderDrop.NotifyDone operation.
