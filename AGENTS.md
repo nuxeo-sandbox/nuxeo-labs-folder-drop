@@ -205,7 +205,7 @@ If you add a new automation operation Java class, register it in `OSGI-INF/folde
 ## Version Info
 
 - Nuxeo parent: 2025.24
-- Plugin version: 2025.8.0-SNAPSHOT
+- Plugin version: 2025.9.0-SNAPSHOT
 - Target platform: Nuxeo LTS 2025
 
 ## Release Process
