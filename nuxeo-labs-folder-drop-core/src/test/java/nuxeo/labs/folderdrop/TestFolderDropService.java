@@ -133,7 +133,8 @@ public class TestFolderDropService {
 
     @Before
     public void init() {
-        testFolder = session.createDocumentModel("/", "test", "Folder");
+        // A Workspace: the test callback chain types folders as Workspace, which a Folder does not accept.
+        testFolder = session.createDocumentModel("/", "test", "Workspace");
         testFolder = session.createDocument(testFolder);
         session.save();
     }
@@ -198,8 +199,8 @@ public class TestFolderDropService {
         // file1.pdf -> "File" (the test chain returns File for application/*)
         assertEquals("File", items.get(1).get("docType").asText());
 
-        // image.png -> "Picture" (the test chain returns Picture for image/*)
-        assertEquals("Picture", items.get(2).get("docType").asText());
+        // image.png -> "File" (the test chain returns File for anything but text/*)
+        assertEquals("File", items.get(2).get("docType").asText());
 
         // subfolder -> "Workspace"
         assertEquals("Workspace", items.get(3).get("docType").asText());
@@ -225,7 +226,7 @@ public class TestFolderDropService {
             var items = (ArrayNode) MAPPER.readTree(result.getString());
             assertEquals(6, items.size());
             assertEquals("Workspace", items.get(0).get("docType").asText());
-            assertEquals("Picture", items.get(2).get("docType").asText());
+            assertEquals("Note", items.get(4).get("docType").asText());
         }
     }
 
@@ -657,7 +658,7 @@ public class TestFolderDropService {
     public void testPresetDocTypesSkipTheCallbackChain() throws IOException {
         var items = (ArrayNode) MAPPER.readTree(
                 service.resolveTypes(session, TREE_WITH_PRESETS, testFolder.getPathAsString()));
-        // The test chain would return Workspace for folders and Picture for image/*.
+        // The test chain would return Workspace for folders and File for image/*.
         assertEquals("OrderedFolder", items.get(0).get("docType").asText());
         assertEquals("File", items.get(1).get("docType").asText());
         assertEquals("Note", items.get(2).get("docType").asText());

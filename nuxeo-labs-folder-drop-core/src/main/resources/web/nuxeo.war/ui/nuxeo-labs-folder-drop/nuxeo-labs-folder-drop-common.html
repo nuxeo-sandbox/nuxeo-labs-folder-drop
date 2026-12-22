@@ -133,7 +133,7 @@ Contributors:
         value: false
       },
 
-      // --- Resolving phase (callback chain only) ---
+      // --- Resolving phase (types, before the upload) ---
       _showResolvingProgress: {
         type: Boolean,
         value: false
@@ -513,11 +513,11 @@ Contributors:
     },
 
     /**
-     * True while Stop is allowed (used by the templates). Not while the validation chain runs: nothing
-     * is uploaded yet, and the upload does not start if the import is rejected.
+     * True while Stop is allowed (used by the templates). Not while the validation chain runs or the types
+     * are resolved: nothing is uploaded yet, and the upload does not start if the import is rejected.
      */
-    _showStopButton: function(_uploading, _showValidatingProgress) {
-      return _uploading && !_showValidatingProgress;
+    _showStopButton: function(_uploading, _showValidatingProgress, _showResolvingProgress) {
+      return _uploading && !_showValidatingProgress && !_showResolvingProgress;
     },
 
     /** Body text for the confirmation modal. */
@@ -1310,12 +1310,34 @@ Contributors:
           self._onUploadNotStarted(self.i18n('folderDrop.error.rejected') + reason);
           return;
         }
-        self._uploadAndImport();
+        self._resolveBeforeUpload();
       }, function(err) {
         console.error('[nuxeo-labs-folder-drop] Validation failed:', err);
         self._showValidatingProgress = false;
         self._errorText(err).then(function(message) {
           self._onUploadNotStarted(self.i18n('folderDrop.error.validationFailed') + ': ' + message);
+        });
+      });
+    },
+
+    /**
+     * Step 1: resolves the type of every item before anything is uploaded. The server also checks
+     * that every known type is allowed in its container: a rejection, or a failing callback chain,
+     * means nothing was uploaded or created.
+     */
+    _resolveBeforeUpload: function() {
+      var self = this;
+      this._resolveTypes().then(function(result) {
+        self._showResolvingProgress = false;
+        if (result.hadCallback) {
+          self._resolvingDone = true;
+        }
+        self._uploadAndImport(result.resolvedItems);
+      }, function(err) {
+        console.error('[nuxeo-labs-folder-drop] Type resolution failed:', err);
+        self._showResolvingProgress = false;
+        self._errorText(err).then(function(message) {
+          self._onUploadNotStarted(self.i18n('folderDrop.error.cannotStart') + ': ' + message);
         });
       });
     },
@@ -1352,8 +1374,9 @@ Contributors:
     },
 
     /**
-     * The validation chain rejected the import, or could not run: nothing was uploaded. The tree and the
-     * "Set properties" settings are kept, so the user can change them and click Upload again.
+     * The validation chain rejected the import or could not run, or the types could not be resolved:
+     * nothing was uploaded. The tree and the "Set properties" settings are kept, so the user can change
+     * them and click Upload again.
      */
     _onUploadNotStarted: function(message) {
       this._resetRunState();
@@ -1365,26 +1388,18 @@ Contributors:
       }
     },
 
-    /** The import itself, once validated: upload, type resolution, then folder and file creation. */
-    _uploadAndImport: function() {
+    /** The import itself, once validated and its types resolved: upload, then folder and file creation. */
+    _uploadAndImport: function(resolvedItems) {
       var self = this;
 
-      // Step 1: Upload all files to a batch
+      // Step 2: Upload all files to a batch
       this._uploadFiles().then(function(batchId) {
         self._batchId = batchId;
         self._showUploadProgress = false;
         self._uploadDone = true;
 
-        // Step 2: Resolve types (always called; the server decides if callback applies)
-        return self._resolveTypes(batchId);
-      }).then(function(result) {
-        self._showResolvingProgress = false;
-        if (result.hadCallback) {
-          self._resolvingDone = true;
-        }
-
         // Step 3: Create folders
-        return self._createFolders(result.resolvedItems, result.batchId);
+        return self._createFolders(self._withBatchFileIndexes(resolvedItems), batchId);
       }).then(function(result) {
         // Step 4: Import files
         return self._importFiles(result.resolvedItems, result.batchId, result.pathToId);
@@ -1450,30 +1465,14 @@ Contributors:
      * =================================================================== */
 
     /**
-     * Calls FolderDrop.ResolveTypes to get doc types for all items.
-     * Returns { resolvedItems, batchId, hadCallback }.
+     * Calls FolderDrop.ResolveTypes to get the doc type of every item, before anything is uploaded.
+     * The server also re-checks the limits and the filters, and checks that every known type is
+     * allowed in its container. Returns { resolvedItems, hadCallback }.
      */
-    _resolveTypes: function(batchId) {
+    _resolveTypes: function() {
       var self = this;
 
-      /*
-        Files whose upload failed must never reach the import phase. They have no
-        batchFileIndex, so importing them would attach a different file's blob. Drop them
-        here, before the server round-trip, because the server response only carries the
-        fields listed below plus docType -- any flag set on _items would be lost.
-      */
-      var failed = this._items.filter(function(item) { return !item.isFolder && item.uploadFailed; });
-      if (failed.length > 0) {
-        var failedNames = failed.map(function(item) { return item.relativePath; });
-        console.warn('[nuxeo-labs-folder-drop] Skipping files whose upload failed:', failedNames);
-        this._warningMessage = this.i18n('folderDrop.warning.uploadFailed', failedNames.join(', '));
-        this._warningHint = '';
-      }
-
-      // Build the tree JSON (strip fileIndex, keep batchFileIndex)
-      var treeItems = this._items.filter(function(item) {
-        return !item.uploadFailed;
-      }).map(function(item) {
+      var treeItems = this._items.map(function(item) {
         var obj = {
           name: item.name,
           relativePath: item.relativePath,
@@ -1481,9 +1480,6 @@ Contributors:
           mimeType: item.mimeType || '',
           size: item.size || 0
         };
-        if (!item.isFolder && item.batchFileIndex !== undefined) {
-          obj.batchFileIndex = item.batchFileIndex;
-        }
         // Type chosen in the "Set properties" editor (or folder type already resolved): kept by the server
         var preset = self._presetDocType(item);
         if (preset) {
@@ -1527,8 +1523,47 @@ Contributors:
             return item.isFolder && item.docType && item.docType !== 'Folder';
           });
         }
-        return { resolvedItems: resolvedItems, batchId: batchId, hadCallback: hadCallback };
+        return { resolvedItems: resolvedItems, hadCallback: hadCallback };
       });
+    },
+
+    /**
+     * Adds to the resolved items the batch file index each file got during the upload. The types are
+     * resolved before the upload, so the upload state only exists on _items, matched by relative path.
+     *
+     * Files whose upload failed are dropped here and must never reach the import phase: they have no
+     * batchFileIndex, so importing them would attach a different file's blob.
+     */
+    _withBatchFileIndexes: function(resolvedItems) {
+      var uploaded = {};
+      this._items.forEach(function(item) {
+        if (!item.isFolder) {
+          uploaded[item.relativePath] = item;
+        }
+      });
+
+      var failedNames = [];
+      var items = resolvedItems.filter(function(resolved) {
+        if (resolved.isFolder) {
+          return true;
+        }
+        var item = uploaded[resolved.relativePath];
+        if (!item || item.uploadFailed) {
+          failedNames.push(resolved.relativePath);
+          return false;
+        }
+        if (item.batchFileIndex !== undefined) {
+          resolved.batchFileIndex = item.batchFileIndex;
+        }
+        return true;
+      });
+
+      if (failedNames.length > 0) {
+        console.warn('[nuxeo-labs-folder-drop] Skipping files whose upload failed:', failedNames);
+        this._warningMessage = this.i18n('folderDrop.warning.uploadFailed', failedNames.join(', '));
+        this._warningHint = '';
+      }
+      return items;
     },
 
     /**
@@ -1608,7 +1643,7 @@ Contributors:
      */
     _importFiles: function(resolvedItems, batchId, pathToId) {
       var self = this;
-      // Belt and braces: files whose upload failed are already removed in _resolveTypes.
+      // Belt and braces: files whose upload failed are already removed by _withBatchFileIndexes.
       var files = resolvedItems.filter(function(item) { return !item.isFolder && !item.uploadFailed; });
       var folders = resolvedItems.filter(function(item) { return item.isFolder; });
       var totalDocs = folders.length + files.length;

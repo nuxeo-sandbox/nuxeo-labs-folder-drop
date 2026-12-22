@@ -22,6 +22,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import java.io.IOException;
 import java.io.Serializable;
@@ -39,6 +40,7 @@ import org.nuxeo.ecm.automation.OperationException;
 import org.nuxeo.ecm.core.api.Blob;
 import org.nuxeo.ecm.core.api.CoreSession;
 import org.nuxeo.ecm.core.api.DocumentModel;
+import org.nuxeo.ecm.core.api.NuxeoException;
 import org.nuxeo.ecm.platform.test.PlatformFeature;
 import org.nuxeo.runtime.test.runner.Deploy;
 import org.nuxeo.runtime.test.runner.Features;
@@ -46,20 +48,27 @@ import org.nuxeo.runtime.test.runner.FeaturesRunner;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 
 /**
- * Tests of {@link FolderDropService#getSubtypes} and the {@code FolderDrop.GetSubtypes} operation.
+ * Tests of {@link FolderDropService#getSubtypes}, the {@code FolderDrop.GetSubtypes} operation, and the
+ * check of the types against their container done by {@link FolderDropService#resolveTypes}.
  *
  * @since 2025.7
  */
 @RunWith(FeaturesRunner.class)
 @Features({ PlatformFeature.class })
 @Deploy("org.nuxeo.ecm.automation.core")
+@Deploy("org.nuxeo.ecm.automation.scripting")
 @Deploy("org.nuxeo.ecm.platform.types")
 @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core")
 public class TestFolderDropSubtypes {
 
     protected static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** A TestTickets container only accepts TestTicket documents. */
+    protected static final String TICKETS_TYPES_XML = "nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core:"
+            + "test-subtype-types.xml";
 
     @Inject
     protected CoreSession session;
@@ -115,7 +124,6 @@ public class TestFolderDropSubtypes {
     }
 
     @Test
-    @Deploy("org.nuxeo.ecm.automation.scripting")
     @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core:test-callback-chain.xml")
     public void testSubtypesTellWhenACallbackChainIsConfigured() throws IOException {
         var folder = create("folder-chain", "Folder");
@@ -154,6 +162,156 @@ public class TestFolderDropSubtypes {
             var json = MAPPER.readTree(result.getString());
             assertEquals("Folder", json.get("parentType").asText());
             assertTrue(toList(json.get("parentSubtypes")).contains("File"));
+        }
+    }
+
+    // ==================== Types checked against their container ====================
+
+    /** Resolves the tree dropped into parent, expecting a rejection, and returns its message. */
+    protected String resolveRejected(String treeJson, DocumentModel parent) {
+        try {
+            service.resolveTypes(session, treeJson, parent.getPathAsString());
+            fail("Expected a NuxeoException: a type is not allowed in its container");
+            return null;
+        } catch (NuxeoException e) {
+            return e.getMessage();
+        }
+    }
+
+    protected ArrayNode resolve(String treeJson, DocumentModel parent) throws IOException {
+        return (ArrayNode) MAPPER.readTree(service.resolveTypes(session, treeJson, parent.getPathAsString()));
+    }
+
+    @Test
+    @Deploy(TICKETS_TYPES_XML)
+    public void testFolderNotAllowedInTheDropTargetIsRejected() {
+        var tickets = create("tickets", "TestTickets");
+        var tree = """
+                [
+                  {"name": "folder1", "relativePath": "folder1", "isFolder": true},
+                  {"name": "a.pdf", "relativePath": "folder1/a.pdf", "isFolder": false,
+                   "mimeType": "application/pdf", "size": 10},
+                  {"name": "folder2", "relativePath": "folder2", "isFolder": true},
+                  {"name": "b.pdf", "relativePath": "b.pdf", "isFolder": false,
+                   "mimeType": "application/pdf", "size": 10}
+                ]
+                """;
+        // b.pdf has no type: left to FileManager.Import, not listed.
+        assertEquals("Folder is not allowed in TestTickets: folder1, folder2", resolveRejected(tree, tickets));
+    }
+
+    @Test
+    @Deploy(TICKETS_TYPES_XML)
+    public void testFilesWithoutTypeAreLeftToTheFileManager() throws IOException {
+        var tickets = create("tickets-auto", "TestTickets");
+        var tree = """
+                [{"name": "a.pdf", "relativePath": "a.pdf", "isFolder": false, "mimeType": "application/pdf",
+                  "size": 10}]
+                """;
+        assertTrue(resolve(tree, tickets).get(0).get("docType").isNull());
+    }
+
+    @Test
+    @Deploy(TICKETS_TYPES_XML)
+    public void testFileTypeIsCheckedAgainstTheDropTarget() throws IOException {
+        var tickets = create("tickets-typed", "TestTickets");
+        var rejected = """
+                [{"name": "a.pdf", "relativePath": "a.pdf", "isFolder": false, "mimeType": "application/pdf",
+                  "size": 10, "docType": "File"}]
+                """;
+        assertEquals("File is not allowed in TestTickets: a.pdf", resolveRejected(rejected, tickets));
+
+        var accepted = """
+                [{"name": "a.pdf", "relativePath": "a.pdf", "isFolder": false, "mimeType": "application/pdf",
+                  "size": 10, "docType": "TestTicket"}]
+                """;
+        assertEquals("TestTicket", resolve(accepted, tickets).get(0).get("docType").asText());
+    }
+
+    @Test
+    public void testNestedItemsAreCheckedAgainstTheTypeOfTheirFolder() {
+        var folder = create("folder-nested", "Folder");
+        var tree = """
+                [
+                  {"name": "folder1", "relativePath": "folder1", "isFolder": true, "docType": "OrderedFolder"},
+                  {"name": "sub", "relativePath": "folder1/sub", "isFolder": true, "docType": "Workspace"},
+                  {"name": "a.txt", "relativePath": "folder1/sub/a.txt", "isFolder": false,
+                   "mimeType": "text/plain", "size": 10, "docType": "Note"}
+                ]
+                """;
+        // A Folder accepts an OrderedFolder and a Workspace accepts a Note, but an OrderedFolder refuses a Workspace.
+        assertEquals("Workspace is not allowed in OrderedFolder: folder1/sub", resolveRejected(tree, folder));
+    }
+
+    @Test
+    @Deploy(TICKETS_TYPES_XML)
+    public void testRejectionListsEveryRule() {
+        var tickets = create("tickets-rules", "TestTickets");
+        var tree = """
+                [
+                  {"name": "f1", "relativePath": "f1", "isFolder": true},
+                  {"name": "f2", "relativePath": "f2", "isFolder": true},
+                  {"name": "f3", "relativePath": "f3", "isFolder": true},
+                  {"name": "f4", "relativePath": "f4", "isFolder": true},
+                  {"name": "f5", "relativePath": "f5", "isFolder": true},
+                  {"name": "a.txt", "relativePath": "a.txt", "isFolder": false, "mimeType": "text/plain",
+                   "size": 10, "docType": "Note"}
+                ]
+                """;
+        assertEquals("Folder is not allowed in TestTickets: f1, f2, f3 (+2); "
+                + "Note is not allowed in TestTickets: a.txt", resolveRejected(tree, tickets));
+    }
+
+    @Test
+    @Deploy("nuxeo.labs.folderdrop.nuxeo-labs-folder-drop-core:test-callback-chain.xml")
+    public void testTypesGivenByTheCallbackChainAreChecked() throws IOException {
+        // Folders only, as sent when the "Set properties" editor opens. The test chain types folders as
+        // Workspace: accepted in a Workspace, not in a Folder.
+        var tree = """
+                [
+                  {"name": "folder1", "relativePath": "folder1", "isFolder": true},
+                  {"name": "sub", "relativePath": "folder1/sub", "isFolder": true}
+                ]
+                """;
+        var folder = create("folder-chain", "Folder");
+        assertEquals("Workspace is not allowed in Folder: folder1", resolveRejected(tree, folder));
+
+        var workspace = create("ws-chain", "Workspace");
+        assertEquals("Workspace", resolve(tree, workspace).get(1).get("docType").asText());
+    }
+
+    @Test
+    public void testTypeCheckHonorsTheLocalConfiguration() {
+        var workspace = session.createDocumentModel("/", "ws-denied", "Workspace");
+        workspace.addFacet("UITypesLocalConfiguration");
+        workspace.setPropertyValue("uitypesconf:deniedTypes", (Serializable) List.of("Note"));
+        workspace = session.createDocument(workspace);
+        session.save();
+
+        var tree = """
+                [
+                  {"name": "folder1", "relativePath": "folder1", "isFolder": true},
+                  {"name": "a.txt", "relativePath": "folder1/a.txt", "isFolder": false, "mimeType": "text/plain",
+                   "size": 10, "docType": "Note"}
+                ]
+                """;
+        // A Folder accepts a Note, but the folders created below the workspace inherit its configuration.
+        assertEquals("Note is not allowed in Folder: folder1/a.txt", resolveRejected(tree, workspace));
+    }
+
+    @Test
+    @Deploy(TICKETS_TYPES_XML)
+    public void testResolveTypesOperationReportsTheRejection() {
+        var tickets = create("tickets-op", "TestTickets");
+        try (var ctx = new OperationContext(session)) {
+            var params = new HashMap<String, Object>();
+            params.put("parentPath", tickets.getPathAsString());
+            params.put("treeJson", "[{\"name\": \"folder1\", \"relativePath\": \"folder1\", \"isFolder\": true}]");
+            automationService.run(ctx, FolderDropResolveTypesOp.ID, params);
+            fail("Expected the operation to fail: Folder is not allowed in TestTickets");
+        } catch (OperationException | NuxeoException e) {
+            var message = FolderDropTestUtils.getRootMessage(e);
+            assertTrue(message, message.contains("Folder is not allowed in TestTickets: folder1"));
         }
     }
 }

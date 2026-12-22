@@ -200,6 +200,21 @@ Contributors:
         </div>
       </template>
 
+      <!-- Phase: Resolving types, before anything is uploaded -->
+      <template is="dom-if" if="[[_showResolvingProgress]]">
+        <div class="progress-section">
+          <div class="progress-label">[[i18n('folderDrop.progress.resolving')]]</div>
+          <paper-progress indeterminate></paper-progress>
+        </div>
+      </template>
+
+      <!-- Phase: Resolving complete checkmark (only with callback chain) -->
+      <template is="dom-if" if="[[_resolvingDone]]">
+        <div class="phase-completed">
+          <iron-icon icon="icons:check"></iron-icon>[[i18n('folderDrop.phase.resolvingDone')]]
+        </div>
+      </template>
+
       <!-- Phase: Upload files -->
       <template is="dom-if" if="[[_showUploadProgress]]">
         <div class="progress-section">
@@ -225,21 +240,6 @@ Contributors:
       <template is="dom-if" if="[[_uploadDone]]">
         <div class="phase-completed">
           <iron-icon icon="icons:check"></iron-icon>[[i18n('folderDrop.phase.uploadDone')]]
-        </div>
-      </template>
-
-      <!-- Phase: Resolving types (only with callback chain) -->
-      <template is="dom-if" if="[[_showResolvingProgress]]">
-        <div class="progress-section">
-          <div class="progress-label">[[i18n('folderDrop.progress.resolving')]]</div>
-          <paper-progress indeterminate></paper-progress>
-        </div>
-      </template>
-
-      <!-- Phase: Resolving complete checkmark -->
-      <template is="dom-if" if="[[_resolvingDone]]">
-        <div class="phase-completed">
-          <iron-icon icon="icons:check"></iron-icon>[[i18n('folderDrop.phase.resolvingDone')]]
         </div>
       </template>
 
@@ -280,7 +280,7 @@ Contributors:
         </paper-button>
 
         <!-- Stop upload (visible only while uploading) -->
-        <template is="dom-if" if="[[_showStopButton(_uploading, _showValidatingProgress)]]">
+        <template is="dom-if" if="[[_showStopButton(_uploading, _showValidatingProgress, _showResolvingProgress)]]">
           <paper-button on-tap="_onStopClicked" disabled="[[_stopRequested]]">
             [[i18n('folderDrop.dialog.stopUpload')]]
           </paper-button>
@@ -521,7 +521,7 @@ Contributors:
           console.warn('[nuxeo-labs-folder-drop-s3] Upload interrupted:',
             fileName, e.detail.error);
         }
-        // Mark the corresponding _items entry as failed so _resolveTypes drops it: it has no
+        // Mark the corresponding _items entry as failed so _withBatchFileIndexes drops it: it has no
         // batch file index, and importing it would attach another file's blob.
         var idx = this._normalizeFileIdx(file && file.index);
         if (idx !== null) {

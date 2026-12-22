@@ -246,6 +246,12 @@ public interface FolderDropService {
      * file filters (hidden files, MIME type deny patterns). Any violation raises a
      * {@link org.nuxeo.ecm.core.api.NuxeoException}.
      * <p>
+     * Once the types are resolved, every item with a type (folders, and files with a docType) must be
+     * allowed in its container: the parent for a top-level item, otherwise the type of its parent folder,
+     * with the rules of {@link #getSubtypes}. Otherwise a {@link org.nuxeo.ecm.core.api.NuxeoException}
+     * lists them (since 2025.9). Files left with a null docType are not checked: FileManager.Import
+     * checks the type it picks itself.
+     * <p>
      * These checks are a convenience and a guard against accidents, <b>not</b> a security
      * control: document creation itself is performed by the client through the standard
      * REST API, so a client that never calls this operation is not subject to them. Real

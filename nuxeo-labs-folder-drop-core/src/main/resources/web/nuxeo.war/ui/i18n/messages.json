@@ -62,6 +62,7 @@
   "folderDrop.progress.validating": "Checking the import...",
   "folderDrop.error.rejected": "Import rejected",
   "folderDrop.error.validationFailed": "Could not check the import",
+  "folderDrop.error.cannotStart": "The import cannot start",
   "folderDrop.progress.reading": "Reading the dropped folders...",
   "folderDrop.zone.label": "Drop folders here",
   "folderDrop.zone.labelWithFiles": "Drop folders or files here",

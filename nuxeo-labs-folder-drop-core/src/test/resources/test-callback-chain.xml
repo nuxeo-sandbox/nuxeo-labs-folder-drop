@@ -10,7 +10,8 @@
     </configuration>
   </extension>
 
-  <!-- Test chain: returns different doc types based on isFolder and mimeType -->
+  <!-- Test chain: returns different doc types based on isFolder and mimeType. Only types of the test
+       platform, allowed in a Workspace: the types are checked against the container rules. -->
   <extension target="org.nuxeo.automation.scripting.internals.AutomationScriptingComponent" point="operation">
     <scriptedOperation id="javascript.testFolderDropCallback">
       <inputType>document</inputType>
@@ -30,9 +31,7 @@
           result.docType = "Workspace";
         } else {
           var mime = params.mime_type || "";
-          if (mime.indexOf("image/") === 0) {
-            result.docType = "Picture";
-          } else if (mime.indexOf("text/") === 0) {
+          if (mime.indexOf("text/") === 0) {
             result.docType = "Note";
           } else {
             result.docType = "File";

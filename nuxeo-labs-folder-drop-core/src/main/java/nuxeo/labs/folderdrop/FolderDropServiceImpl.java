@@ -28,11 +28,13 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
+import java.util.stream.Collectors;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
@@ -136,6 +138,14 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
      * {@link #MAX_ITEMS} items of realistic path length need.
      */
     protected static final int MAX_TREE_JSON_LENGTH = 4 * 1024 * 1024;
+
+    /**
+     * Number of items listed per rule in the message of a subtype rejection: the Web UI shows the first
+     * line of the message, cut at 200 characters.
+     *
+     * @since 2025.9
+     */
+    protected static final int MAX_REJECTED_PATHS_SHOWN = 3;
 
     /** Contributions in registration order; the effective descriptor is the merge of all of them. */
     protected final List<FolderDropDescriptor> contributions = new ArrayList<>();
@@ -320,11 +330,16 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
         validateFilters(items);
         validatePresetDocTypes(items);
 
-        if (!hasCallbackChain()) {
-            return resolveDefaults(items);
+        var parent = session.getDocument(new PathRef(parentPath));
+        if (hasCallbackChain()) {
+            resolveWithCallback(session, items, parent);
+        } else {
+            resolveDefaults(items);
         }
+        // Every type is known now: check them before anything is created.
+        validateSubtypes(parent, items);
 
-        return resolveWithCallback(session, items, parentPath);
+        return items.toString();
     }
 
     /**
@@ -600,7 +615,7 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
      * Resolves types using defaults: folders get "Folder", files get null (FileManager.Import).
      * Items received with a docType keep it.
      */
-    protected String resolveDefaults(ArrayNode items) {
+    protected void resolveDefaults(ArrayNode items) {
         for (int i = 0; i < items.size(); i++) {
             var item = items.get(i);
             if (!(item instanceof ObjectNode obj)) {
@@ -616,7 +631,6 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
                 obj.putNull("docType");
             }
         }
-        return items.toString();
     }
 
     /**
@@ -628,10 +642,9 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
      * <p>
      * Items received with a docType keep it and are not passed to the chain.
      */
-    protected String resolveWithCallback(CoreSession session, ArrayNode items, String parentPath) {
+    protected void resolveWithCallback(CoreSession session, ArrayNode items, DocumentModel parentDoc) {
         var chainId = getCallbackChain();
         var automationService = Framework.getService(AutomationService.class);
-        var parentDoc = session.getDocument(new PathRef(parentPath));
 
         for (int i = 0; i < items.size(); i++) {
             var item = items.get(i);
@@ -688,8 +701,6 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
                         e);
             }
         }
-
-        return items.toString();
     }
 
     protected void setDefaultDocType(ObjectNode obj, boolean isFolder) {
@@ -703,10 +714,7 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
     @Override
     public String getSubtypes(CoreSession session, DocumentModel parent) {
         var schemaManager = Framework.getService(SchemaManager.class);
-        // Inherited by every document created below parent, so it applies to the whole dropped tree.
-        var uiTypesConfiguration = Framework.getService(LocalConfigurationService.class)
-                                            .getConfiguration(UITypesConfiguration.class,
-                                                    UI_TYPES_CONFIGURATION_FACET, parent);
+        var uiTypesConfiguration = getUITypesConfiguration(parent);
 
         var root = OBJECT_MAPPER.createObjectNode();
         var described = new TreeSet<String>();
@@ -723,10 +731,7 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
                                    .sorted(Comparator.comparing(DocumentType::getName))
                                    .toList();
         for (var type : folderishTypes) {
-            Collection<String> allowed = new ArrayList<>(type.getAllowedSubtypes());
-            if (uiTypesConfiguration != null) {
-                allowed = uiTypesConfiguration.filterSubTypes(allowed);
-            }
+            var allowed = computeCreatedContainerSubtypes(type, uiTypesConfiguration);
             if (allowed.isEmpty()) {
                 continue;
             }
@@ -747,5 +752,106 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
         }
 
         return root.toString();
+    }
+
+    /**
+     * Returns the UI types local configuration in effect at {@code parent}, or null when there is none.
+     * Every document created below {@code parent} inherits it, so it applies to the whole dropped tree.
+     *
+     * @since 2025.9
+     */
+    protected UITypesConfiguration getUITypesConfiguration(DocumentModel parent) {
+        return Framework.getService(LocalConfigurationService.class)
+                        .getConfiguration(UITypesConfiguration.class, UI_TYPES_CONFIGURATION_FACET, parent);
+    }
+
+    /**
+     * Returns the types allowed in a new document of type {@code containerType} created below the drop
+     * target: the subtypes of the type, filtered by the UI types local configuration of the drop target.
+     *
+     * @since 2025.9
+     */
+    protected Collection<String> computeCreatedContainerSubtypes(DocumentType containerType,
+            UITypesConfiguration uiTypesConfiguration) {
+        Collection<String> allowed = new ArrayList<>(containerType.getAllowedSubtypes());
+        if (uiTypesConfiguration != null) {
+            allowed = uiTypesConfiguration.filterSubTypes(allowed);
+        }
+        return allowed;
+    }
+
+    /**
+     * Checks that every item whose type is known can be created in its container: the drop target for a
+     * top-level item, otherwise the type given to its parent folder. Uses the same rules as
+     * {@link #getSubtypes}.
+     * <p>
+     * Files without a type are not checked: they are imported by FileManager.Import, which checks the
+     * type it picks itself, as for the Web UI import.
+     *
+     * @throws NuxeoException listing the items whose type is not allowed in their container
+     * @since 2025.9
+     */
+    protected void validateSubtypes(DocumentModel parent, ArrayNode items) {
+        var schemaManager = Framework.getService(SchemaManager.class);
+        var uiTypesConfiguration = getUITypesConfiguration(parent);
+        var parentSubtypes = UITypesConfigurationConstants.computeSubtypes(parent);
+
+        var folderTypes = new HashMap<String, String>();
+        for (var item : items) {
+            if (item instanceof ObjectNode obj && obj.path("isFolder").asBoolean(false)) {
+                var docType = getPresetDocType(obj);
+                if (docType != null) {
+                    folderTypes.put(obj.path("relativePath").asText(obj.path("name").asText("")), docType);
+                }
+            }
+        }
+
+        // "<docType> is not allowed in <container type>" -> relative paths of the items concerned
+        var rejected = new LinkedHashMap<String, List<String>>();
+        var subtypesCache = new HashMap<String, Collection<String>>();
+        for (var item : items) {
+            if (!(item instanceof ObjectNode obj)) {
+                continue;
+            }
+            var docType = getPresetDocType(obj);
+            if (docType == null) {
+                continue;
+            }
+            var relativePath = obj.path("relativePath").asText(obj.path("name").asText(""));
+            var parentRelativePath = relativePath.contains("/") ? StringUtils.substringBeforeLast(relativePath, "/")
+                    : "";
+            String containerType;
+            Collection<String> allowed;
+            if (parentRelativePath.isEmpty()) {
+                containerType = parent.getType();
+                allowed = parentSubtypes;
+            } else {
+                containerType = folderTypes.get(parentRelativePath);
+                if (containerType == null) {
+                    // The parent folder is not part of the tree: nothing to check against.
+                    continue;
+                }
+                allowed = subtypesCache.computeIfAbsent(containerType, name -> {
+                    var type = schemaManager.getDocumentType(name);
+                    return type == null ? List.of() : computeCreatedContainerSubtypes(type, uiTypesConfiguration);
+                });
+            }
+            if (!allowed.contains(docType)) {
+                rejected.computeIfAbsent("%s is not allowed in %s".formatted(docType, containerType),
+                        k -> new ArrayList<>()).add(relativePath);
+            }
+        }
+
+        if (!rejected.isEmpty()) {
+            var groups = new ArrayList<String>();
+            rejected.forEach((rule, paths) -> {
+                var shown = paths.stream().limit(MAX_REJECTED_PATHS_SHOWN).collect(Collectors.joining(", "));
+                if (paths.size() > MAX_REJECTED_PATHS_SHOWN) {
+                    shown += " (+%d)".formatted(paths.size() - MAX_REJECTED_PATHS_SHOWN);
+                }
+                groups.add(rule + ": " + shown);
+            });
+            throw new NuxeoException(String.join("; ", groups));
+        }
     }
 }

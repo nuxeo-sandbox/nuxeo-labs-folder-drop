@@ -91,13 +91,13 @@ The **Set properties** button is displayed by default. To hide it, override the 
 
 ### 4. Upload
 
-Click **Upload** to start the import. When a [validation chain](#validation-chain) is configured, the import is first checked ("Checking the import...") and may be rejected before anything is uploaded. The dialog then shows progress through each phase:
+Click **Upload** to start the import. Before anything is uploaded, the import is checked: first by the [validation chain](#validation-chain) if one is configured ("Checking the import..."), then the server resolves the document types and checks that each one is [allowed in its container](#allowed-document-types). If the import is rejected, nothing is uploaded or created, the reason is displayed, and the tree and the **Set properties** settings are kept. The dialog then shows progress through each phase:
 
-1. **Uploading files** — Files are uploaded to a batch on the server, with a progress bar showing the count (e.g., "Uploading files... (5/12)"). The name and size of the file currently being uploaded are displayed below the progress bar. For large files (> 10 MB), an additional animated progress bar indicates the upload is still in progress.
-2. **Resolving document types** — If a callback chain is configured (see [Callback Chain](#callback-chain) below), an indeterminate progress bar is shown while the server resolves document types
+1. **Resolving document types** — An indeterminate progress bar is shown while the server resolves the document types, with the [callback chain](#callback-chain) if one is configured
+2. **Uploading files** — Files are uploaded to a batch on the server, with a progress bar showing the count (e.g., "Uploading files... (5/12)"). The name and size of the file currently being uploaded are displayed below the progress bar. For large files (> 10 MB), an additional animated progress bar indicates the upload is still in progress.
 3. **Creating documents** — Folders and files are created in Nuxeo, with a combined progress bar (e.g., "Creating documents... (8/15)")
 
-Each completed phase shows a checkmark.
+Each completed phase shows a checkmark (for the document types, only when the callback chain returned types).
 
 <img src="README-Images/03-UploadRunning.png" alt="Upload Running" width="700">
 
@@ -109,7 +109,7 @@ Once the import completes, a success message is displayed. Clicking **Close** re
 
 ### Stopping an Upload
 
-While the upload is in progress (during file upload, type resolution, folder creation or file import) a **Stop upload** button is shown next to Cancel/Close. Clicking it pauses the workflow as soon as the current item finishes (a "Stopping after the current item finishes..." hint is shown), and opens a confirmation dialog with 2-3 choices, depending on the context of the cancel request:
+While the upload is in progress (during file upload, folder creation or file import) a **Stop upload** button is shown next to Cancel/Close. Clicking it pauses the workflow as soon as the current item finishes (a "Stopping after the current item finishes..." hint is shown), and opens a confirmation dialog with 2-3 choices, depending on the context of the cancel request:
 
    - **Resume upload** — clears the stop request and the import continues from where it paused.
    - **Cancel upload** *(only shown if no document was created)*
@@ -437,6 +437,17 @@ Without any additional configuration:
 - **Folders** are created as `Folder` document type
 - **Files** are imported using the Nuxeo `FileManager.Import` operation, which auto-detects the document type from the MIME type (e.g., a `.pdf` becomes a `File`, a `.png` becomes a `Picture`, etc.), unless the user chose a type in the [Set properties](#3-set-properties-optional) editor
 
+## Allowed Document Types
+
+Each document type only accepts some types as children (its _subtypes_), and the UI types [local configuration](https://doc.nuxeo.com/nxdoc/local-configuration/) of a container can restrict them further. When the user clicks **Upload**, before anything is uploaded, the server checks that every folder, and every file whose type is known (chosen in **Set properties** or set by the [callback chain](#callback-chain)), is allowed in its container: the drop target for a top-level item, otherwise the type of its parent folder. New folders inherit the local configuration of the drop target.
+
+If an item is not allowed, nothing is uploaded or created and the dialog lists the problems, for example "The import cannot start: Folder is not allowed in Tickets: Invoices, Archives". The tree and the **Set properties** settings are kept. So dropping folders into a container that only accepts `Ticket` documents is always rejected, unless a callback chain gives the folders a type this container accepts.
+
+Files left on "Automatic" are not checked: as with the standard Web UI import, `FileManager.Import` checks the type it picks when the document is created. If their folder does not accept this type, the import of the file fails, after the folders were created. The **Set properties** editor shows a ⚠️ for these files: choose a type the folder accepts.
+
+> [!NOTE]
+> Like the other checks of this plugin, this is not a security control. By default, Nuxeo does not check the subtypes when a document is created through the REST API. To enforce them for every creation, whatever the client, set `nuxeo.subtype.restriction.enabled=true` in `nuxeo.conf` (available since Nuxeo LTS 2025.7).
+
 ## File Filtering
 
 The plugin supports two types of file filtering to control which files are accepted during import.
@@ -464,7 +475,7 @@ Examples:
 Filtering and limits are applied at **two levels**:
 
 1. **Client-side**: Files matching deny patterns or hidden file rules are silently excluded during the folder scan, before upload. They do not appear in the tree preview and are not uploaded. The `maxFiles` / `maxTotalSizeInBytes` limits disable the Upload button.
-2. **Server-side**: `FolderDrop.ResolveTypes` re-checks the same rules — hidden files, MIME deny patterns, `maxFiles` and `maxTotalSizeInBytes` — and rejects the whole import if any of them is violated.
+2. **Server-side**: `FolderDrop.ResolveTypes`, called before anything is uploaded, re-checks the same rules — hidden files, MIME deny patterns, `maxFiles` and `maxTotalSizeInBytes` — and rejects the whole import if any of them is violated.
 
 > [!IMPORTANT]
 > These checks are a **convenience and a guard against accidents, not a security control**. All document creation is performed by the browser through the standard Nuxeo REST API, so a client that simply never calls `FolderDrop.ResolveTypes` is not subject to them.
@@ -596,6 +607,8 @@ When a callback chain is configured, **all documents are created explicitly** wi
 
 If the chain does not set `FolderDrop_Result` for a specific item, the default applies: `Folder` for folders, `FileManager.Import` for files.
 
+The chain runs when the user clicks **Upload**, before anything is uploaded (after the [validation chain](#validation-chain), if any). The types it returns must be [allowed in their container](#allowed-document-types). If the chain fails, or a type is not allowed, the dialog displays "The import cannot start: _error_": nothing is uploaded or created, and no `folderDropImportDone` event is fired.
+
 ### Callback Chain and "Set properties"
 
 The type the user chooses in the [Set properties](#3-set-properties-optional) editor **wins**: such files are not passed to the chain. The chain still decides for the files left on "Automatic" and for all the folders.
@@ -702,6 +715,8 @@ function run(input, params) {
 
 An item received with a non-blank `docType` keeps it: it is neither defaulted nor passed to the callback chain. This is how the Web UI sends the types chosen in the **Set properties** editor, and the folder types it already resolved. The type must exist, and be folderish for a folder.
 
+Once the types are resolved, every folder and every file with a `docType` must be [allowed in its container](#allowed-document-types), otherwise the operation fails with a message listing them. Files left with a null `docType` are not checked. The Web UI calls this operation when the user clicks **Upload**, before uploading the files.
+
 ### Automation Operation: `FolderDrop.GetSubtypes`
 
 > [!NOTE]
@@ -798,7 +813,7 @@ The caller must also hold `AddChildren` on `parentId`. Deletion is chunked so a 
 
 ### Event: `folderDropImportDone`
 
-After a folder drop import completes — whether successfully or with an error — the plugin fires a `folderDropImportDone` event. This is a `DocumentEventContext` on the parent document, with the following context properties:
+After a folder drop import completes — whether successfully or with an error — the plugin fires a `folderDropImportDone` event. It is not fired when the import does not start (rejected by the validation chain, types not allowed in their container, failing callback chain): nothing was uploaded or created. This is a `DocumentEventContext` on the parent document, with the following context properties:
 
 | Property | Type | Description |
 |----------|------|-------------|

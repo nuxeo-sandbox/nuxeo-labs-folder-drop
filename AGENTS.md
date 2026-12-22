@@ -30,7 +30,7 @@ Both elements share all common logic via `FolderDropCommonBehavior` defined in `
 
 `FolderDropCommonBehavior` provides:
 - All shared properties, tree reading, config validation, drag & drop, duplicate check
-- Upload orchestration (`_startUpload`): validation chain (`_validateTree`), then `_uploadAndImport()` calls `this._uploadFiles()` then resolve types → create folders → import files
+- Upload orchestration (`_startUpload`): validation chain (`_validateTree`), then `_resolveBeforeUpload()` (`_resolveTypes()`, which includes the server-side subtype check), then `_uploadAndImport(resolvedItems)`: `this._uploadFiles()` → `_withBatchFileIndexes()` → create folders → import files
 - Each concrete element must implement `_uploadFiles()` returning `Promise<batchId>` and optionally `_resetUploader()` for cleanup
 - Public API for the inline drop zone: `openDialog()` and `dropEntries(entries)` (reset, config check, open the dialog, then `_processEntries()`). The dialog's own `_onDrop` only extracts the entries (`FolderDropUtils.entriesOf()`) and calls `_processEntries()` too, so both paths share the same checks.
 - `_readingTree` is a declared property: it drives the "Reading the dropped folders..." indicator (both templates) and stays true until the tree preview is built, duplicate check included. `_reset()` increments `_dropSeq`, and `_processEntries()` ignores the result of a read started before (the user can Close during a read and drop again). Upload is disabled and the previous tree hidden while reading.
@@ -73,6 +73,7 @@ Both elements share all common logic via `FolderDropCommonBehavior` defined in `
 - `validateLimits()` re-checks `maxFiles` / `maxTotalSizeInBytes` server-side.
 - `validateFilters()` re-checks hidden files and `mimeTypeDenyPatterns` server-side.
 - **These checks are NOT a security control.** Documents are created by the client through the plain REST API, so a client that never calls `FolderDrop.ResolveTypes` bypasses all of them. Never describe them as anti-tampering. Real enforcement needs an `aboutToCreate` listener.
+- `validateSubtypes()` (since 2025.9) runs at the end of `resolveTypes()`, once every type is known, see Subtype Check below.
 
 Service exposes `isFilterHiddenFiles()`, `getMimeTypeDenyPatterns()`, `isMimeTypeDenied(String)` for reuse.
 
@@ -105,8 +106,8 @@ Server side, `FolderDrop.RollbackImport` performs a **hard delete** (`CoreSessio
 1. Drop folder(s) onto the drop zone in the dialog, or onto the inline drop zone (which opens the dialog)
 2. JS reads tree recursively via `webkitGetAsEntry()` + `readEntries()`
 3. On Upload: `FolderDrop.ValidateTree` (validation chain, if any) — rejected or failed means nothing is uploaded
-4. Files uploaded to a single batch (method depends on which element is active)
-5. `FolderDrop.ResolveTypes` operation called with tree JSON
+4. `FolderDrop.ResolveTypes` called with the tree JSON, **before the upload** (since 2025.9): callback chain, limits, filters and subtype check. A failure means nothing is uploaded (`_onUploadNotStarted()`, "The import cannot start", no event)
+5. Files uploaded to a single batch (method depends on which element is active), then `_withBatchFileIndexes()` copies each `batchFileIndex` from `_items` to the resolved items
 6. Folders created top-down via REST API
 7. Files imported via FileManager.Import (default) or explicit creation (with callback)
 
@@ -120,17 +121,25 @@ Server side, `FolderDrop.RollbackImport` performs a **hard delete** (`CoreSessio
 
 ### Validation Chain Contract (`FolderDrop.ValidateTree`)
 
-- Optional `<validationChain>`, run **once per Upload click, before anything is uploaded**: step 0 of `_startUpload()` (`_validateTree()`), the upload and the rest live in `_uploadAndImport()`. Deliberately NOT inside `ResolveTypes`: it runs after the upload, and the editor calls it with folders only (`_fetchFolderTypes()`).
+- Optional `<validationChain>`, run **once per Upload click, before anything is uploaded**: step 0 of `_startUpload()` (`_validateTree()`), then the types are resolved (`_resolveBeforeUpload()`) and the upload and the rest live in `_uploadAndImport()`. Deliberately NOT inside `ResolveTypes`: the editor calls it with folders only (`_fetchFolderTypes()`), and the validation chain must be able to reject before the callback chain runs.
 - **Input**: target container. **Parameters** (snake_case, like the callback chain): `tree_json`, `file_count`, `folder_count`, `total_size`, `max_depth` (1 = top-level only).
 - `tree_json` items use the callback chain names (`name`, `relative_path`, `is_folder`, `mime_type`, `size`) plus `title` (effective title) and `doc_type`, present **only when the type is known**: user's choice for a file, `_folderTypes` for a folder (only when the editor was opened). Absent = automatic. The client sends camelCase (`docType`, `title`...), the server converts.
 - **Result**: `FolderDrop_ValidationResult` = JSON string `{"rejected": true, "message": "..."}`; not set or `rejected` not true = accepted. `message` goes through `i18n()`, which returns the text itself when it is not a key.
 - **Fail closed** (maintainer's decision): chain exception, unknown chain, non-string / invalid JSON result → `NuxeoException`, the client shows "Could not check the import" and does not upload.
-- Rejected or failed: `_onUploadNotStarted()` keeps the tree and the "Set properties" settings, re-enables Upload, refreshes the duplicates if a title changed. **No `folderDropImportDone` event** (maintainer's decision: nothing uploaded or created). Stop is hidden during the check (`_showStopButton`).
+- Rejected or failed: `_onUploadNotStarted()` keeps the tree and the "Set properties" settings, re-enables Upload, refreshes the duplicates if a title changed. **No `folderDropImportDone` event** (maintainer's decision: nothing uploaded or created). Stop is hidden during the check and during the type resolution (`_showStopButton`).
 - Without a validation chain the server accepts right away (one cheap call per upload). Not a security control.
 
 ### Subtypes (`FolderDrop.GetSubtypes`)
 
 `FolderDropService.getSubtypes()` returns `parentType`, `hasCallbackChain`, `parentSubtypes` (via `UITypesConfigurationConstants.computeSubtypes`), `containerSubtypes` (allowed subtypes of every folderish type, filtered by the UI types local configuration found from the drop target, which new descendants inherit) and `types` (facets and schemas of every listed type). It does not filter on facets: the client does. Requires `ADD_CHILDREN`; needs the `nuxeo-platform-types` dependency.
+
+### Subtype Check (`FolderDropServiceImpl.validateSubtypes()`)
+
+- Runs at the end of `resolveTypes()`, once every type is known (default, callback chain, presets). Same rules as `getSubtypes()`, through the shared `getUITypesConfiguration()` / `computeCreatedContainerSubtypes()`: keep them shared so the editor and the check never disagree.
+- Checks every folder and every file **with a `docType`** against its container: the drop target for a top-level item, otherwise the type given to its parent folder. A single `NuxeoException` lists all the problems, grouped per rule, `MAX_REJECTED_PATHS_SHOWN` paths each (the client shows the first line, cut at 200 characters): `Folder is not allowed in Tickets: a, b (+2); ...`.
+- Files with a null `docType` (FileManager.Import) are **NOT checked**, by design (maintainer's decision, same as the Web UI import): FileManager checks the type it picks itself. Do not add a prediction of the FileManager type: custom importers would make it wrong.
+- Also applies to the folders-only call of the editor (`_fetchFolderTypes()`): "Set properties" then fails to open with the message.
+- Nuxeo itself only checks subtypes on REST creation when `nuxeo.subtype.restriction.enabled=true` (off by default). Like the other checks, this one is not a security control.
 
 ### Extension Point
 
@@ -209,11 +218,11 @@ If you add a new automation operation Java class, register it in `OSGI-INF/folde
 - **Default element (`nuxeo-labs-folder-drop`)**: uses `this.$.nx.batchUpload()` directly (JS SDK Batch). `result.blob.fileIdx` maps 1:1 to position in `_fileObjects`. Sequential upload, proven and reliable.
 - **S3 element (`nuxeo-labs-folder-drop-s3`)**: uses `Nuxeo.UploaderBehavior` mixed in via `behaviors`. Requires `this.connection = this.$.nx` in `attached()`. Overrides `_uploadStarted`, `_uploadFinished`, `_uploadProgressUpdated` from UploaderBehavior to track progress and map `fileIdx` → `_items[].batchFileIndex`. The S3 provider assigns `file.index` sequentially, matching `_fileObjects` order.
 - **S3 empty mime type workaround**: The `webkitGetAsEntry()` API may not populate `file.type` for uncommon extensions (`.psd`, `.ai`, `.indd`, etc.). An empty `ContentType` causes a server-side NPE in `S3DirectBatchHandler.completeUpload()` (`getMimeType()` calls `Objects.requireNonNull`). The S3 element uses `Object.defineProperty(file, 'type', { value: 'application/octet-stream' })` to shadow the read-only `File.type` before uploading. This is safe because `FileManager.Import` selects the importer based on the **filename extension**, not the blob mime type, and Nuxeo's `MimetypeRegistry` re-detects the correct mime type when persisting.
-- **S3 upload failure handling**: on `uploadInterrupted` the matching `_items` entry is flagged `uploadFailed = true`, and **`_resolveTypes()` filters those entries out before the server round-trip**. It must be done there: `_resolveTypes` rebuilds the payload from scratch, so any flag set on `_items` is absent from `resolvedItems` and a filter applied in `_importFiles` would be dead code.
+- **S3 upload failure handling**: on `uploadInterrupted` the matching `_items` entry is flagged `uploadFailed = true`, and **`_withBatchFileIndexes()` drops those files after the upload**, before `_createFolders()`. The types are resolved before the upload, so `resolvedItems` (rebuilt from the server response) carry neither `batchFileIndex` nor `uploadFailed`: both are read from `_items`, matched by `relativePath`. A filter applied in `_importFiles` alone would be dead code.
 - **Never default `batchFileIndex`**: `_importFiles` throws when it is missing. Defaulting to `'0'` silently attaches another file's blob to the document.
 - **`fileIdx` type differs per provider**: the S3 provider passes a `number` (`file.index`), `DefaultUploadProvider` passes a `string` (`BatchBlob.fileIdx`, e.g. `'0'`). Always go through `_normalizeFileIdx()` before comparing with the numeric `item.fileIndex` or indexing `_fileObjects`; send the provider's raw value to the server.
 - **Polymer boolean attributes**: `display` is controlled by attribute presence. `<element display>` = true, `<element>` = false. Never use `display="false"` — that sets it to the string `"false"` which is truthy.
-- **Stop / Rollback**: Both element templates must declare `<nuxeo-operation id="rollbackImportOp" op="FolderDrop.RollbackImport">` and the stop confirmation modal markup. Adding a new per-item async step in `FolderDropCommonBehavior` (e.g. another phase between upload and creation) requires prefixing each iteration with `return self._awaitResume()` so Stop keeps working in that phase. The `_rollingBack` flag drives the spinner shown while server-side rollback is in flight; `_stopShouldRollback` carries the user's modal choice (keep vs delete) into `_uploadAndImport`'s catch handler. All i18n keys must stay in sync between `messages.json` and `messages-fr.json` (68 keys today; check with a diff of the key sets, not by eye).
+- **Stop / Rollback**: Both element templates must declare `<nuxeo-operation id="rollbackImportOp" op="FolderDrop.RollbackImport">` and the stop confirmation modal markup. Adding a new per-item async step in `FolderDropCommonBehavior` (e.g. another phase between upload and creation) requires prefixing each iteration with `return self._awaitResume()` so Stop keeps working in that phase. The `_rollingBack` flag drives the spinner shown while server-side rollback is in flight; `_stopShouldRollback` carries the user's modal choice (keep vs delete) into `_uploadAndImport`'s catch handler. All i18n keys must stay in sync between `messages.json` and `messages-fr.json` (69 keys today; check with a diff of the key sets, not by eye).
 - **Duplicated templates**: the tree, the editor pane and the buttons are duplicated in `nuxeo-labs-folder-drop.html` and `nuxeo-labs-folder-drop-s3.html`. Change both, then diff the two dialog sections.
 
 ## Version Info
