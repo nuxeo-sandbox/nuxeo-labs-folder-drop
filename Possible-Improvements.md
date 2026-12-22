@@ -2,19 +2,6 @@
 
 Ideas and strategies for future versions of `nuxeo-labs-folder-drop`.
 
-## Already Implemented
-
-The following ideas were implemented and are no longer "possible improvements":
-
-- **Transaction / rollback on error** — shipped as the Stop flow plus the `FolderDrop.RollbackImport`
-  operation (server-side rollback of the top-level created UUIDs, cascaded by Nuxeo).
-- **Collapsible tree preview** — shipped: every non-empty folder has a chevron, Alt/Option-click
-  applies the state recursively.
-- **Server-side enforcement of the filters** — shipped as the opt-in `FolderDropEnforcementListener`
-  (`org.nuxeo.folderDrop.enforceFiltersOnCreate`, disabled by default and repository-wide once on).
-- **Choose the type and set the properties of files** — shipped as the "Set properties" editor
-  (`with-set-properties` attribute, `FolderDrop.GetSubtypes` operation).
-
 ## "Set Properties" Editor: Follow-ups
 
 Ideas that were left out of the first version of the editor:
@@ -40,13 +27,13 @@ Currently, when dropped items have the same title as existing children of the ta
 
 ## Enrich `folderDropImportDone` Event with Created Document UUIDs
 
-The `folderDropImportDone` event currently provides counts and the parent document ID. A future version could enrich the event context with the UUIDs of all created documents, allowing listeners to act on the exact documents that were imported (e.g., start a workflow, apply metadata, trigger processing).
+The `folderDropImportDone` event currently provides the status, the counts, the parent document ID and, on failure, the failed item and message. A future version could enrich the event context with the UUIDs of all created documents, allowing listeners to act on the exact documents that were imported (e.g., start a workflow, apply metadata, trigger processing).
 
-This would require the client to collect all document UUIDs during creation (some are already tracked in the `pathToId` map for folders) and pass them back to the `FolderDrop.NotifyDone` operation as an additional parameter.
+This would require the client to collect all document UUIDs during creation (some are already tracked: in the `pathToId` map for folders, and in `_topLevelCreatedIds` for the top-level items) and pass them back to the `FolderDrop.NotifyDone` operation as an additional parameter.
 
 ## Shared Dialog Element
 
-The two upload elements (`nuxeo-labs-folder-drop` and `nuxeo-labs-folder-drop-s3`) duplicate ~60 lines of identical dialog HTML (drop zone, tree preview, warnings, progress phases, messages, buttons). A shared `nuxeo-labs-folder-drop-dialog` element could own this markup and all associated properties, with each outer element reduced to just the action button and its `_uploadFiles()` implementation. This would eliminate the risk of changing the dialog UI in one element and forgetting the other.
+The two upload elements (`nuxeo-labs-folder-drop` and `nuxeo-labs-folder-drop-s3`) duplicate ~200 lines of almost identical dialog HTML (drop zone, tree preview, "Set properties" editor pane, warnings, progress phases, messages, buttons, Stop confirmation dialog). Only the upload progress part differs on purpose; the styling of the Stop confirmation buttons has already drifted apart between the two elements. A shared `nuxeo-labs-folder-drop-dialog` element could own this markup and all associated properties, with each outer element reduced to just the action button and its `_uploadFiles()` implementation. This would eliminate the risk of changing the dialog UI in one element and forgetting the other.
 
 However, this adds significant complexity: property forwarding or event wiring between parent and child elements, Polymer 2 slot/binding constraints, and harder debugging. Given the duplication is purely declarative HTML with no logic, the trade-off may not be worthwhile unless a third upload variant is added.
 
@@ -101,6 +88,6 @@ For S3, the user simply swaps `nuxeo-labs-folder-drop` for `nuxeo-labs-folder-dr
 
 * **Backward compatibility:**
 
-noButton` defaults to `false`, and `dropEntries()` is just an unused method if the zone is never loaded. Existing behavior is 100% unchanged.
+`noButton` defaults to `false`, and `dropEntries()` is just an unused method if the zone is never loaded. Existing behavior is 100% unchanged.
 
 * **No server-side changes required**
