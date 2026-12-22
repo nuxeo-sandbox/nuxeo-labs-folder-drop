@@ -24,7 +24,7 @@ The plugin ships **two** Web UI elements for file upload, only one active at a t
 
 Both elements share all common logic via `FolderDropCommonBehavior` defined in `nuxeo-labs-folder-drop-common.html`. Each element only implements `_uploadFiles()` (returns `Promise<batchId>`) and upload-specific UI/state.
 
-**Switching**: by default the choice is driven by the `org.nuxeo.web.ui.folderDrop.uploadProvider` runtime property (`server` | `s3` | `auto`, default `auto`) — see Runtime Properties below. The bundle file declares a tiny wrapper `nuxeo-labs-folder-drop-button` that reads the property and renders the right element. `auto` mirrors `Nuxeo.UI.config.s3.useDirectUpload` (the same flag the Web UI S3 addon uses to set its default provider), so the choice always matches the configured upload provider. A developer can still bypass the wrapper by overriding the slot contribution in Studio with a direct reference to `nuxeo-labs-folder-drop` or `nuxeo-labs-folder-drop-s3` (in which case the `display` Polymer boolean attribute — presence = true, absence = false — controls visibility).
+**Switching**: by default the choice is driven by the `org.nuxeo.web.ui.folderDrop.uploadProvider` runtime property (`server` | `s3` | `auto`, default `auto`) — see Runtime Properties below. The rule lives in `FolderDropUtils.useS3Upload()` (`nuxeo-labs-folder-drop-utils.html`), used by the tiny wrapper `nuxeo-labs-folder-drop-button` (declared in the bundle file) and by the inline drop zone, so both always render the same element. `auto` mirrors `Nuxeo.UI.config.s3.useDirectUpload` (the same flag the Web UI S3 addon uses to set its default provider), so the choice always matches the configured upload provider. A developer can still bypass the wrapper by overriding the slot contribution in Studio with a direct reference to `nuxeo-labs-folder-drop` or `nuxeo-labs-folder-drop-s3` (in which case the `display` Polymer boolean attribute — presence = true, absence = false — controls visibility). Without `display`, only the button is missing: the dialog still works, which is what the inline drop zone relies on.
 
 ### Shared Behavior Contract
 
@@ -32,6 +32,20 @@ Both elements share all common logic via `FolderDropCommonBehavior` defined in `
 - All shared properties, tree reading, config validation, drag & drop, duplicate check
 - Upload orchestration (`_startUpload`): validation chain (`_validateTree`), then `_uploadAndImport()` calls `this._uploadFiles()` then resolve types → create folders → import files
 - Each concrete element must implement `_uploadFiles()` returning `Promise<batchId>` and optionally `_resetUploader()` for cleanup
+- Public API for the inline drop zone: `openDialog()` and `dropEntries(entries)` (reset, config check, open the dialog, then `_processEntries()`). The dialog's own `_onDrop` only extracts the entries (`FolderDropUtils.entriesOf()`) and calls `_processEntries()` too, so both paths share the same checks.
+- `_readingTree` is a declared property: it drives the "Reading the dropped folders..." indicator (both templates) and stays true until the tree preview is built, duplicate check included. `_reset()` increments `_dropSeq`, and `_processEntries()` ignores the result of a read started before (the user can Close during a read and drop again). Upload is disabled and the previous tree hidden while reading.
+
+### Inline Drop Zone (`nuxeo-labs-folder-drop-zone`)
+
+`nuxeo-labs-folder-drop-zone.html`, imported by the bundle. A developer places it in a layout (typically the view layout of a Folderish type, above `nuxeo-document-content`): `<nuxeo-labs-folder-drop-zone document="[[document]]">`. Nothing is contributed by default (Web UI has no slot above the listing).
+
+- It stamps the upload element chosen by `FolderDropUtils.useS3Upload()`, **without** `display`, and calls its `openDialog()` (click, Enter/Space) or `dropEntries()` (drop). No upload or dialog logic in the zone: keep it that way.
+- Hidden unless the document is Folderish and has `AddChildren` (same rule as the toolbar button's `nuxeo-filter`).
+- The host is `display: flex; flex-direction: column` on purpose: the stamped upload element is `inline-block` and would otherwise add an empty line box.
+- The entries and files are read **during** the drop event (the browser empties `dataTransfer` afterwards); the entries stay readable later.
+- `handle-files` (off by default): a drop of files only fires `create-document` with `{files}`, which `nuxeo-app` turns into its import dialog, as the content listing does. That dialog imports into `nuxeo-app.currentParent`, NOT into the zone's document, so `_isDisplayedFolder()` compares the two uids and falls back to the "Please drop at least one folder" error otherwise. `currentParent` is not a public Web UI API. Those files bypass all the folder drop rules (limits, filters, chains, event): documented in the README.
+- Optional attributes: `with-set-properties`, `handle-files`, `compact` (reflected, drives `:host([compact])`), `icon`, `label`, `hint` (i18n key or text). Styling: `--labs-folder-drop-zone-*` variables and the parts `zone`, `icon`, `label`, `hint`. Any new variable or attribute must be added to the README tables.
+- The dialog now lives inside the page content instead of the toolbar. Dialogs in the view layout work in Web UI (e.g. `nuxeo-replace-blob-button`); if one ever shows behind its backdrop, `nuxeo-dialog` has a `reparent` attribute.
 
 ### "Set Properties" Editor
 
@@ -88,7 +102,7 @@ Server side, `FolderDrop.RollbackImport` performs a **hard delete** (`CoreSessio
 
 ### Import Flow (Client-Side)
 
-1. Drop folder(s) onto drop zone in dialog
+1. Drop folder(s) onto the drop zone in the dialog, or onto the inline drop zone (which opens the dialog)
 2. JS reads tree recursively via `webkitGetAsEntry()` + `readEntries()`
 3. On Upload: `FolderDrop.ValidateTree` (validation chain, if any) — rejected or failed means nothing is uploaded
 4. Files uploaded to a single batch (method depends on which element is active)
@@ -199,7 +213,7 @@ If you add a new automation operation Java class, register it in `OSGI-INF/folde
 - **Never default `batchFileIndex`**: `_importFiles` throws when it is missing. Defaulting to `'0'` silently attaches another file's blob to the document.
 - **`fileIdx` type differs per provider**: the S3 provider passes a `number` (`file.index`), `DefaultUploadProvider` passes a `string` (`BatchBlob.fileIdx`, e.g. `'0'`). Always go through `_normalizeFileIdx()` before comparing with the numeric `item.fileIndex` or indexing `_fileObjects`; send the provider's raw value to the server.
 - **Polymer boolean attributes**: `display` is controlled by attribute presence. `<element display>` = true, `<element>` = false. Never use `display="false"` — that sets it to the string `"false"` which is truthy.
-- **Stop / Rollback**: Both element templates must declare `<nuxeo-operation id="rollbackImportOp" op="FolderDrop.RollbackImport">` and the stop confirmation modal markup. Adding a new per-item async step in `FolderDropCommonBehavior` (e.g. another phase between upload and creation) requires prefixing each iteration with `return self._awaitResume()` so Stop keeps working in that phase. The `_rollingBack` flag drives the spinner shown while server-side rollback is in flight; `_stopShouldRollback` carries the user's modal choice (keep vs delete) into `_uploadAndImport`'s catch handler. All i18n keys must stay in sync between `messages.json` and `messages-fr.json` (63 keys today; check with a diff of the key sets, not by eye).
+- **Stop / Rollback**: Both element templates must declare `<nuxeo-operation id="rollbackImportOp" op="FolderDrop.RollbackImport">` and the stop confirmation modal markup. Adding a new per-item async step in `FolderDropCommonBehavior` (e.g. another phase between upload and creation) requires prefixing each iteration with `return self._awaitResume()` so Stop keeps working in that phase. The `_rollingBack` flag drives the spinner shown while server-side rollback is in flight; `_stopShouldRollback` carries the user's modal choice (keep vs delete) into `_uploadAndImport`'s catch handler. All i18n keys must stay in sync between `messages.json` and `messages-fr.json` (68 keys today; check with a diff of the key sets, not by eye).
 - **Duplicated templates**: the tree, the editor pane and the buttons are duplicated in `nuxeo-labs-folder-drop.html` and `nuxeo-labs-folder-drop-s3.html`. Change both, then diff the two dialog sections.
 
 ## Version Info

@@ -17,10 +17,13 @@ Contributors:
     Thibaud Arguillere
 -->
 
+<link rel="import" href="nuxeo-labs-folder-drop-utils.html">
+
 <!--
   Shared behavior for nuxeo-labs-folder-drop and nuxeo-labs-folder-drop-s3.
   Contains all common properties, tree reading, UI helpers, doc creation logic.
   Each concrete element must implement _uploadFiles() returning Promise<batchId>.
+  Public API, used by nuxeo-labs-folder-drop-zone: openDialog() and dropEntries(entries).
 -->
 <script>
   var FolderDropCommonBehavior = {
@@ -53,6 +56,12 @@ Contributors:
       },
 
       _hasTree: {
+        type: Boolean,
+        value: false
+      },
+
+      /** True from the drop until the tree preview is ready (reading the entries + duplicate check) */
+      _readingTree: {
         type: Boolean,
         value: false
       },
@@ -267,8 +276,8 @@ Contributors:
       return this.i18n('command.close');
     },
 
-    _showDropZone: function(_uploading, _configValid, _editingProperties) {
-      return !_uploading && _configValid && !_editingProperties;
+    _showDropZone: function(_uploading, _configValid, _editingProperties, _readingTree) {
+      return !_uploading && _configValid && !_editingProperties && !_readingTree;
     },
 
     _lineIcon: function(isFolder) {
@@ -313,6 +322,31 @@ Contributors:
       this._reset();
       this._validateConfig();
       this.$.dialog.open();
+    },
+
+    /**
+     * Opens the dialog on a fresh state, as the action button does.
+     * Public API, used by nuxeo-labs-folder-drop-zone.
+     */
+    openDialog: function() {
+      this._openDialog();
+    },
+
+    /**
+     * Opens the dialog on a fresh state and processes the entries as if they had been dropped in it:
+     * tree preview, limits, duplicate check. The user still clicks Upload.
+     * The entries must be extracted during the drop event (FolderDropUtils.entriesOf()). null means
+     * the drop carried no items.
+     * Public API, used by nuxeo-labs-folder-drop-zone.
+     */
+    dropEntries: function(entries) {
+      if (this._uploading) {
+        return;
+      }
+      this._openDialog();
+      if (this._configValid) {
+        this._processEntries(entries);
+      }
     },
 
     /**
@@ -525,6 +559,8 @@ Contributors:
       this._duplicateLinesIds = {};
       this._duplicateIdSeq = 0;
       this._readingTree = false;
+      // A tree still being read belongs to the previous dialog: its result must be ignored.
+      this._dropSeq = (this._dropSeq || 0) + 1;
       this._configValid = true;
       this._maxFiles = 500;
       this._maxTotalSizeInBytes = 2147483648;
@@ -652,6 +688,16 @@ Contributors:
         dropZone.classList.remove('dragover');
       }
 
+      // Read the entries now: the browser empties dataTransfer once the drop handler returns.
+      this._processEntries(FolderDropUtils.entriesOf(e.dataTransfer));
+    },
+
+    /**
+     * Reads the dropped entries and builds the tree preview (limits, duplicate check).
+     * Shared by the drop zone of the dialog (_onDrop) and by dropEntries().
+     * null means the drop carried no items.
+     */
+    _processEntries: function(entries) {
       // Reading the tree is asynchronous: refuse a second drop while one is in progress,
       // otherwise the two runs interleave and corrupt _items / _fileObjects.
       if (this._readingTree || this._uploading) {
@@ -663,20 +709,9 @@ Contributors:
       this._warningHint = '';
       this._successMessage = '';
 
-      var dataTransfer = e.dataTransfer;
-      if (!dataTransfer || !dataTransfer.items) {
+      if (!entries) {
         this._errorMessage = this.i18n('folderDrop.error.noItems');
         return;
-      }
-
-      var entries = [];
-      for (var i = 0; i < dataTransfer.items.length; i++) {
-        var item = dataTransfer.items[i];
-        var entry = item.getAsEntry ? item.getAsEntry() :
-                    (item.webkitGetAsEntry ? item.webkitGetAsEntry() : null);
-        if (entry) {
-          entries.push(entry);
-        }
       }
 
       if (entries.length === 0) {
@@ -692,10 +727,17 @@ Contributors:
       }
 
       var self = this;
+      // _reset() changes _dropSeq: a read started before it must not touch the new state.
+      var seq = this._dropSeq;
+      // The previous tree is being replaced: hide it and disable Upload while the new one is read.
+      this._canUpload = false;
+      this._hasTree = false;
       this._readingTree = true;
 
       this._readEntriesRecursively(entries).then(function(result) {
-        self._readingTree = false;
+        if (seq !== self._dropSeq) {
+          return;
+        }
 
         /*
           Invalidate whatever the previous drop left behind BEFORE validating this one.
@@ -732,22 +774,28 @@ Contributors:
         }
 
         // Check for duplicate titles at the target level, then build tree preview
-        self._checkDuplicates().then(function() {
-          self._buildTreePreview();
-          self._hasTree = true;
-          self._canUpload = true;
-        }).catch(function(err) {
-          console.warn('[nuxeo-labs-folder-drop] Duplicate check failed:', err);
+        return self._checkDuplicates().catch(function(err) {
           // Don't block upload if the check fails - just skip the warning
+          console.warn('[nuxeo-labs-folder-drop] Duplicate check failed:', err);
+        }).then(function() {
+          if (seq !== self._dropSeq) {
+            return;
+          }
           self._buildTreePreview();
           self._hasTree = true;
           self._canUpload = true;
         });
       }).catch(function(err) {
-        self._readingTree = false;
+        if (seq !== self._dropSeq) {
+          return;
+        }
         self._canUpload = false;
         console.error('[nuxeo-labs-folder-drop] Failed to read folder contents:', err);
         self._errorMessage = self.i18n('folderDrop.error.readFailed');
+      }).then(function() {
+        if (seq === self._dropSeq) {
+          self._readingTree = false;
+        }
       });
     },
 

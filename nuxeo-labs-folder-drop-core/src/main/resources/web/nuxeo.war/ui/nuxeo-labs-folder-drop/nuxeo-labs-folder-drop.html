@@ -47,13 +47,21 @@ Contributors:
       <h2>[[i18n('folderDrop.dialog.title')]]</h2>
 
       <!-- Drop zone (visible before upload starts and config is valid) -->
-      <template is="dom-if" if="[[_showDropZone(_uploading, _configValid, _editingProperties)]]">
+      <template is="dom-if" if="[[_showDropZone(_uploading, _configValid, _editingProperties, _readingTree)]]">
         <div id="dropZone"
              on-dragover="_onDragOver"
              on-dragleave="_onDragLeave"
              on-drop="_onDrop">
           <iron-icon icon="icons:cloud-upload"></iron-icon>
           <div class="drop-label">[[i18n('folderDrop.dialog.dropLabel')]]</div>
+        </div>
+      </template>
+
+      <!-- Reading the dropped folders (and checking duplicates), before the tree preview -->
+      <template is="dom-if" if="[[_readingTree]]">
+        <div class="progress-section">
+          <div class="progress-label">[[i18n('folderDrop.progress.reading')]]</div>
+          <paper-progress indeterminate></paper-progress>
         </div>
       </template>
 

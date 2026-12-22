@@ -61,5 +61,10 @@
   "folderDrop.properties.autoMayFail.chain": "Le type de dossier \"{0}\" n'accepte pas les documents File : sauf si les r\u00e8gles du serveur d\u00e9finissent son type, l'import de ce fichier risque d'\u00e9chouer. Choisissez un type.",
   "folderDrop.progress.validating": "V\u00e9rification de l'import...",
   "folderDrop.error.rejected": "Import refus\u00e9",
-  "folderDrop.error.validationFailed": "Impossible de v\u00e9rifier l'import"
+  "folderDrop.error.validationFailed": "Impossible de v\u00e9rifier l'import",
+  "folderDrop.progress.reading": "Lecture des dossiers d\u00e9pos\u00e9s...",
+  "folderDrop.zone.label": "D\u00e9posez des dossiers ici",
+  "folderDrop.zone.labelWithFiles": "D\u00e9posez des dossiers ou des fichiers ici",
+  "folderDrop.zone.hint": "L'arborescence des dossiers est conserv\u00e9e",
+  "folderDrop.zone.release": "Rel\u00e2chez pour importer"
 }

@@ -1,0 +1,348 @@
+<!--
+(C) Copyright 2025 Hyland (http://hyland.com/) and others.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+Contributors:
+    Thibaud Arguillere
+-->
+
+<link rel="import" href="nuxeo-labs-folder-drop-utils.html">
+<link rel="import" href="nuxeo-labs-folder-drop.html">
+<link rel="import" href="nuxeo-labs-folder-drop-s3.html">
+
+<!--
+  Inline drop target to place in a layout of a Folderish document (typically above the
+  nuxeo-document-content listing of a view layout):
+
+    <nuxeo-labs-folder-drop-zone document="[[document]]"></nuxeo-labs-folder-drop-zone>
+
+  Dropping folders opens the folder drop dialog with the tree already read: the user still clicks
+  Upload. Clicking the zone (or Enter / Space) opens the empty dialog, like the toolbar button.
+  The zone stamps the upload element chosen by org.nuxeo.web.ui.folderDrop.uploadProvider, without
+  its button, and hides itself unless the document is Folderish and the user can add children.
+
+  Optional attributes (Polymer boolean attributes: presence = true, never write ="false"):
+    with-set-properties : shows the "Set properties" button in the dialog
+    handle-files        : a drop of files only (no folder) goes to the standard Web UI import, when
+                          the zone's document is the folder being displayed
+    compact             : a single line, for narrow places such as a metadata layout
+  Optional strings: icon (iron-icon name), label and hint (i18n key or plain text).
+
+  Styling: --labs-folder-drop-zone-* CSS variables (work in the style attribute), and the parts
+  zone, icon, label and hint for ::part().
+-->
+<dom-module id="nuxeo-labs-folder-drop-zone">
+  <template>
+    <style>
+      :host {
+        display: flex;
+        flex-direction: column;
+      }
+
+      :host([hidden]) {
+        display: none !important;
+      }
+
+      #zone {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        box-sizing: border-box;
+        min-height: var(--labs-folder-drop-zone-min-height, 64px);
+        padding: var(--labs-folder-drop-zone-padding, 12px 16px);
+        border: var(--labs-folder-drop-zone-border, 2px dashed var(--nuxeo-border, #aaa));
+        border-radius: var(--labs-folder-drop-zone-border-radius, 8px);
+        background: var(--labs-folder-drop-zone-background, var(--nuxeo-page-background, #fafafa));
+        color: var(--labs-folder-drop-zone-color, var(--nuxeo-text-light, #939caa));
+        text-align: center;
+        cursor: pointer;
+        outline: none;
+        transition: border-color 0.2s, background-color 0.2s;
+      }
+
+      #zone:focus-visible {
+        outline: 2px solid var(--nuxeo-primary-color, #0066ff);
+        outline-offset: 2px;
+      }
+
+      #zone.dragover {
+        border-color: var(--labs-folder-drop-zone-dragover-border-color, var(--nuxeo-primary-color, #0066ff));
+        background: var(--labs-folder-drop-zone-dragover-background, var(--nuxeo-light-background, #e8f0fe));
+      }
+
+      /* Without this, moving over the icon or a text fires dragleave on the zone and it flickers. */
+      #zone * {
+        pointer-events: none;
+      }
+
+      iron-icon {
+        flex-shrink: 0;
+        --iron-icon-width: var(--labs-folder-drop-zone-icon-size, 32px);
+        --iron-icon-height: var(--labs-folder-drop-zone-icon-size, 32px);
+        color: var(--labs-folder-drop-zone-icon-color, currentColor);
+      }
+
+      .label {
+        font-size: 14px;
+      }
+
+      .hint {
+        font-size: 12px;
+      }
+
+      :host([compact]) #zone {
+        flex-direction: row;
+        gap: 8px;
+        min-height: var(--labs-folder-drop-zone-min-height, 40px);
+        padding: var(--labs-folder-drop-zone-padding, 6px 12px);
+      }
+
+      :host([compact]) iron-icon {
+        --iron-icon-width: var(--labs-folder-drop-zone-icon-size, 20px);
+        --iron-icon-height: var(--labs-folder-drop-zone-icon-size, 20px);
+      }
+
+      :host([compact]) .hint {
+        display: none;
+      }
+    </style>
+
+    <!-- The upload element, without its button: it owns the dialog and the whole import flow -->
+    <template is="dom-if" if="[[_useS3]]">
+      <nuxeo-labs-folder-drop-s3 document="[[document]]"
+                                 with-set-properties="[[withSetProperties]]"></nuxeo-labs-folder-drop-s3>
+    </template>
+    <template is="dom-if" if="[[_useServer]]">
+      <nuxeo-labs-folder-drop document="[[document]]"
+                              with-set-properties="[[withSetProperties]]"></nuxeo-labs-folder-drop>
+    </template>
+
+    <div id="zone" part="zone" class$="[[_zoneClass(_dragover)]]" role="button" tabindex="0"
+         title$="[[_titleText(compact, hint, i18n)]]"
+         on-tap="_onTap"
+         on-keydown="_onKeyDown"
+         on-dragenter="_onDragOver"
+         on-dragover="_onDragOver"
+         on-dragleave="_onDragLeave"
+         on-drop="_onDrop">
+      <iron-icon part="icon" icon="[[icon]]"></iron-icon>
+      <div>
+        <div class="label" part="label">[[_labelText(label, handleFiles, _dragover, i18n)]]</div>
+        <div class="hint" part="hint">[[_hintText(hint, i18n)]]</div>
+      </div>
+    </div>
+  </template>
+
+  <script>
+    Polymer({
+      is: 'nuxeo-labs-folder-drop-zone',
+
+      behaviors: [Nuxeo.I18nBehavior, Nuxeo.FiltersBehavior],
+
+      properties: {
+        /** The Folderish document receiving the import */
+        document: {
+          type: Object,
+          observer: '_documentChanged'
+        },
+
+        /** Shows the "Set properties" button in the dialog (boolean attribute: presence = true). */
+        withSetProperties: {
+          type: Boolean,
+          value: false
+        },
+
+        /**
+         * A drop of files only (no folder) opens the standard Web UI import dialog instead of the
+         * "Please drop at least one folder" error. Only when this.document is the folder being
+         * displayed: the Web UI import dialog imports into the current folder of the application.
+         */
+        handleFiles: {
+          type: Boolean,
+          value: false
+        },
+
+        /** Single-line look, for narrow places. Reflected so the :host([compact]) styles apply. */
+        compact: {
+          type: Boolean,
+          value: false,
+          reflectToAttribute: true
+        },
+
+        /** iron-icon name */
+        icon: {
+          type: String,
+          value: 'icons:cloud-upload'
+        },
+
+        /** i18n key or plain text. Empty: the plugin's own label. */
+        label: {
+          type: String,
+          value: ''
+        },
+
+        /** i18n key or plain text. Empty: the plugin's own hint. Shown as a tooltip when compact. */
+        hint: {
+          type: String,
+          value: ''
+        },
+
+        _useS3: {
+          type: Boolean,
+          value: false
+        },
+
+        _useServer: {
+          type: Boolean,
+          value: false
+        },
+
+        /** True while files are dragged over the zone */
+        _dragover: {
+          type: Boolean,
+          value: false
+        }
+      },
+
+      ready: function() {
+        // The observer does not run while document is undefined: hide the zone until there is one.
+        this._documentChanged(this.document);
+      },
+
+      attached: function() {
+        var useS3 = FolderDropUtils.useS3Upload();
+        this._useS3 = useS3;
+        this._useServer = !useS3;
+      },
+
+      /** Same rule as the toolbar button: Folderish and AddChildren. */
+      _documentChanged: function(doc) {
+        this.hidden = !(doc && this.hasFacet(doc, 'Folderish') && this.hasPermission(doc, 'AddChildren'));
+      },
+
+      /* ===================================================================
+       * Display
+       * =================================================================== */
+
+      _zoneClass: function(_dragover) {
+        return _dragover ? 'dragover' : '';
+      },
+
+      _labelText: function(label, handleFiles, _dragover, i18n) {
+        if (_dragover) {
+          return this.i18n('folderDrop.zone.release');
+        }
+        if (label) {
+          return this.i18n(label);
+        }
+        return this.i18n(handleFiles ? 'folderDrop.zone.labelWithFiles' : 'folderDrop.zone.label');
+      },
+
+      _hintText: function(hint, i18n) {
+        return this.i18n(hint || 'folderDrop.zone.hint');
+      },
+
+      _titleText: function(compact, hint, i18n) {
+        return compact ? this._hintText(hint, i18n) : '';
+      },
+
+      /* ===================================================================
+       * Click and keyboard
+       * =================================================================== */
+
+      _onTap: function() {
+        var uploader = this._uploader();
+        if (uploader) {
+          uploader.openDialog();
+        }
+      },
+
+      _onKeyDown: function(e) {
+        if (e.key === 'Enter' || e.key === ' ') {
+          // Space would scroll the page otherwise.
+          e.preventDefault();
+          this._onTap();
+        }
+      },
+
+      /* ===================================================================
+       * Drag & drop
+       * =================================================================== */
+
+      _onDragOver: function(e) {
+        // Ignore anything that is not files from the desktop (text, a table column...).
+        if (!FolderDropUtils.isFileDrag(e)) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = 'copy';
+        this._dragover = true;
+      },
+
+      _onDragLeave: function() {
+        this._dragover = false;
+      },
+
+      _onDrop: function(e) {
+        this._dragover = false;
+        if (!FolderDropUtils.isFileDrag(e)) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+
+        // Read now: the browser empties dataTransfer once the drop handler returns.
+        var dataTransfer = e.dataTransfer;
+        var entries = FolderDropUtils.entriesOf(dataTransfer);
+        var files = dataTransfer.files ? Array.prototype.slice.call(dataTransfer.files) : [];
+
+        if (this.handleFiles && this._isFilesOnly(entries, files) && this._isDisplayedFolder()) {
+          // Same as a drop on the folder content listing: nuxeo-app opens its import dialog.
+          this.fire('create-document', { files: files });
+          return;
+        }
+
+        // Folders, a mixed drop, or files not handed off: the dialog shows the error if needed.
+        var uploader = this._uploader();
+        if (uploader) {
+          uploader.dropEntries(entries);
+        }
+      },
+
+      _isFilesOnly: function(entries, files) {
+        return !!entries && entries.length > 0 && files.length > 0 &&
+          entries.every(function(entry) { return entry.isFile; });
+      },
+
+      /**
+       * True when this.document is the current folder of the application (nuxeo-app.currentParent),
+       * the one the Web UI import dialog imports into. currentParent is not a public API: if it
+       * disappears, this returns false and the drop falls back to the folder drop error message.
+       */
+      _isDisplayedFolder: function() {
+        var app = window.document.querySelector('nuxeo-app');
+        var current = app && app.currentParent;
+        return !!(current && this.document && current.uid === this.document.uid);
+      },
+
+      /** The stamped upload element (server or S3), or null before the dom-if is rendered. */
+      _uploader: function() {
+        return this.shadowRoot.querySelector('nuxeo-labs-folder-drop, nuxeo-labs-folder-drop-s3');
+      }
+    });
+  </script>
+</dom-module>

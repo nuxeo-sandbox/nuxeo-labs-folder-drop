@@ -61,5 +61,10 @@
   "folderDrop.properties.autoMayFail.chain": "The folder type \"{0}\" does not accept File documents: unless the server rules set its type, the import of this file may fail. Choose a type.",
   "folderDrop.progress.validating": "Checking the import...",
   "folderDrop.error.rejected": "Import rejected",
-  "folderDrop.error.validationFailed": "Could not check the import"
+  "folderDrop.error.validationFailed": "Could not check the import",
+  "folderDrop.progress.reading": "Reading the dropped folders...",
+  "folderDrop.zone.label": "Drop folders here",
+  "folderDrop.zone.labelWithFiles": "Drop folders or files here",
+  "folderDrop.zone.hint": "The folder structure is kept",
+  "folderDrop.zone.release": "Release to import"
 }

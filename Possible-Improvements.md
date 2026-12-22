@@ -36,38 +36,3 @@ This would require the client to collect all document UUIDs during creation (som
 The two upload elements (`nuxeo-labs-folder-drop` and `nuxeo-labs-folder-drop-s3`) duplicate ~200 lines of almost identical dialog HTML (drop zone, tree preview, "Set properties" editor pane, warnings, progress phases, messages, buttons, Stop confirmation dialog). Only the upload progress part differs. A shared `nuxeo-labs-folder-drop-dialog` element could own this markup and all associated properties, with each outer element reduced to just the action button and its `_uploadFiles()` implementation. This would eliminate the risk of changing the dialog UI in one element and forgetting the other.
 
 However, this adds significant complexity: property forwarding or event wiring between parent and child elements, Polymer 2 slot/binding constraints, and harder debugging. Given the duplication is purely declarative HTML with no logic, the trade-off may not be worthwhile unless a third upload variant is added.
-
-## Inline Drop Zone Element
-
-Add a lightweight `nuxeo-labs-folder-drop-zone` element that provides a small, always-visible drop target the user can place anywhere in a Folderish document layout. On drop, it delegates to the existing upload element, which opens its dialog with tree preview, progress, and the full import flow.
-
-* **Approach — reuse, not duplication:**
-
-Rather than duplicating upload/dialog logic, the existing elements (`nuxeo-labs-folder-drop` / `nuxeo-labs-folder-drop-s3`) gain two small additions:
-
-1. **`noButton` property** (Boolean, default `false`) — when `true`, hides the action button. The element sits invisible, waiting to be triggered externally.
-2. **`dropEntries(entries)` public method** — receives an array of `FileSystemEntry` objects and runs the full flow (tree reading, validation, dialog display, upload, import). The existing `_onDrop` handler is refactored into a thin wrapper: it extracts entries from `e.dataTransfer.items`, then calls `this.dropEntries(entries)`. This refactoring lives in `FolderDropCommonBehavior`, so both elements get it automatically.
-
-* **The zone element itself is minimal (~30-40 lines of template + logic):**
-
-  - A small styled strip/card ("Drop folders here" + icon) with drag-over highlight
-  - A `target` property referencing the upload element
-  - On drop: extract entries from `e.dataTransfer.items`, call `this.target.dropEntries(entries)`
-  - No behavior mixin, no dialog, no upload logic
-
-* **Usage in a custom layout (Studio Designer):**
-
-```html
-<nuxeo-labs-folder-drop id="folderDrop" no-button display document="[[document]]">
-</nuxeo-labs-folder-drop>
-<nuxeo-labs-folder-drop-zone target="[[$.folderDrop]]">
-</nuxeo-labs-folder-drop-zone>
-```
-
-For S3, the user simply swaps `nuxeo-labs-folder-drop` for `nuxeo-labs-folder-drop-s3`. The zone element stays the same.
-
-* **Backward compatibility:**
-
-`noButton` defaults to `false`, and `dropEntries()` is just an unused method if the zone is never loaded. Existing behavior is 100% unchanged.
-
-* **No server-side changes required**

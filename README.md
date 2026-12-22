@@ -13,6 +13,7 @@ Drag-and-drop folder import for Nuxeo Web UI (LTS 2025):
   * Server-side event on completion.
   * Users can optionally choose the document type and set the properties of each file before uploading (**Set properties**, like the Web UI import dialog).
   * Includes a Stop button that pauses the import and lets the user keep or permanently delete what was already created.
+  * Optional [inline drop zone](#inline-drop-zone) to place in a document layout, so users can drop folders directly on the page.
 
 > [!IMPORTANT]
 > This plugin is not for mass import. See [Scope and Use Cases](#scope-and-use-cases).
@@ -26,7 +27,7 @@ Drag-and-drop folder import for Nuxeo Web UI (LTS 2025):
 
 A Nuxeo LTS 2025 plugin that adds **drag-and-drop folder import** to [Nuxeo Web UI](https://doc.nuxeo.com/nxdoc/web-ui/), preserving the folder hierarchy. Users can drop one or more folders from their desktop (Mac, Windows) and the plugin creates the corresponding Nuxeo documents — folders and files — mirroring the original structure.
 
-The plugin adds a **"Drop Folder..."** button on every Folderish document in Nuxeo Web UI (Workspace, Folder, etc.). Clicking it opens a dialog where folders can be dragged and dropped from the desktop.
+The plugin adds a **"Drop Folder..."** button on every Folderish document in Nuxeo Web UI (Workspace, Folder, etc.). Clicking it opens a dialog where folders can be dragged and dropped from the desktop. A developer can also place an [inline drop zone](#inline-drop-zone) in a document layout.
 
 ## Usage
 
@@ -237,6 +238,96 @@ Restrict by permission — change the permission filter:
 
 You can combine multiple filters as needed. See the [Nuxeo Web UI Slots documentation](https://doc.nuxeo.com/nxdoc/web-ui-slots/) for all available filter options.
 
+### Inline Drop Zone
+
+`nuxeo-labs-folder-drop-zone` is a drop target that a developer places in a layout of a Folderish document, so users can drop folders directly on the page instead of opening the dialog first. Only `document` is required:
+
+```html
+<nuxeo-labs-folder-drop-zone document="[[document]]"></nuxeo-labs-folder-drop-zone>
+```
+
+The best place is the **view layout**, above the content listing: full width, always visible, next to where users already drop files. For example, in Studio Designer, the view layout of a Folderish type:
+
+```html
+<nuxeo-labs-folder-drop-zone document="[[document]]" with-set-properties></nuxeo-labs-folder-drop-zone>
+<nuxeo-document-content document="[[document]]"></nuxeo-document-content>
+```
+
+It also fits the **metadata layout** with the `compact` attribute, but this layout is displayed in the "Details" card, which the user can collapse.
+
+> [!NOTE]
+> Web UI has no slot above the content listing, so the zone is not displayed anywhere by default. For the built-in types (`Folder`, `Workspace`...), override their view layout in Studio Designer.
+
+**What the user sees**
+
+- A dashed strip with an icon, "Drop folders here" and a hint. It is hidden unless the document is Folderish and the user can add children (same rule as the toolbar button).
+- When files are dragged over it, it is highlighted and says "Release to import".
+- **Dropping folders** opens the dialog with the tree already read ("Reading the dropped folders..." first, for large trees), then the usual preview, warnings, **Set properties** and **Upload**. The upload never starts by itself: the user still checks the preview and clicks **Upload**.
+- **Clicking** the zone, or pressing Enter or Space on it, opens the empty dialog, like the toolbar button.
+- **Dropping only files** shows "Please drop at least one folder", unless `handle-files` is set (see below). A mixed drop (folders and loose files) is imported by the folder drop, as in the dialog.
+
+The zone renders the upload element selected by [`org.nuxeo.web.ui.folderDrop.uploadProvider`](#choosing-which-element-is-active), without its button. It is independent from the toolbar button, which stays. To keep only the zone, disable the button contribution in your Studio project:
+
+```html
+<nuxeo-slot-content name="folderDropAction" slot="DOCUMENT_ACTIONS" disabled></nuxeo-slot-content>
+```
+
+**Attributes**
+
+All attributes but `document` are optional:
+
+| Attribute | Default | Description |
+|---|---|---|
+| `document` | | The Folderish document receiving the import. Must be loaded with the `permissions` enricher, as the current document of Web UI is. |
+| `with-set-properties` | absent | Shows the **Set properties** button in the dialog. |
+| `handle-files` | absent | A drop of files only opens the standard Web UI import dialog (see below). The default label becomes "Drop folders or files here". |
+| `compact` | absent | A single line, for narrow places. The hint is then shown as a tooltip. |
+| `icon` | `icons:cloud-upload` | Any `iron-icon` name, e.g. `icons:create-new-folder`. |
+| `label` | "Drop folders here" | An i18n key or plain text. |
+| `hint` | "The folder structure is kept" | An i18n key or plain text. |
+
+> [!IMPORTANT]
+> `with-set-properties`, `handle-files` and `compact` are Polymer boolean attributes: presence = true, absence = false. Never write `compact="false"`, which Polymer reads as true: remove the attribute instead.
+
+**Dropping files only (`handle-files`)**
+
+With `handle-files`, a drop of files only (no folder) is handed to the standard Web UI import dialog, exactly as when files are dropped on the content listing: the upload starts right away, then the user chooses the type, adds properties and clicks **Create**. Since that dialog always imports into the folder displayed by Web UI, the handoff only happens when the zone's `document` is that folder. Otherwise, the zone shows "Please drop at least one folder".
+
+> [!WARNING]
+> Files handed to the Web UI import dialog do not go through the folder drop: the limits (`maxFiles`, `maxTotalSizeInBytes`), the hidden file and MIME type filters, the callback chain, the validation chain and the `folderDropImportDone` event do not apply to them. The rules of the Web UI import apply instead, as for a drop on the content listing.
+
+**Styling**
+
+The look can be changed with CSS variables, directly in the `style` attribute or in a stylesheet:
+
+```html
+<nuxeo-labs-folder-drop-zone document="[[document]]" icon="icons:create-new-folder"
+    label="myproject.folderDropZone.label"
+    style="--labs-folder-drop-zone-min-height: 120px; --labs-folder-drop-zone-border: 2px dashed var(--nuxeo-primary-color);">
+</nuxeo-labs-folder-drop-zone>
+```
+
+| Variable | Default |
+|---|---|
+| `--labs-folder-drop-zone-min-height` | `64px` (`40px` when compact) |
+| `--labs-folder-drop-zone-padding` | `12px 16px` (`6px 12px` when compact) |
+| `--labs-folder-drop-zone-border` | `2px dashed var(--nuxeo-border)` |
+| `--labs-folder-drop-zone-border-radius` | `8px` |
+| `--labs-folder-drop-zone-background` | `var(--nuxeo-page-background)` |
+| `--labs-folder-drop-zone-color` | `var(--nuxeo-text-light)` |
+| `--labs-folder-drop-zone-icon-size` | `32px` (`20px` when compact) |
+| `--labs-folder-drop-zone-icon-color` | the text color |
+| `--labs-folder-drop-zone-dragover-border-color` | `var(--nuxeo-primary-color)` |
+| `--labs-folder-drop-zone-dragover-background` | `var(--nuxeo-light-background)` |
+
+The element itself (spacing, width) is styled like any element, e.g. `style="margin-bottom: 16px;"`. For full control, the parts `zone`, `icon`, `label` and `hint` can be styled from a stylesheet (not from the `style` attribute):
+
+```css
+nuxeo-labs-folder-drop-zone::part(label) {
+  font-weight: bold;
+}
+```
+
 ## Configuration
 
 The plugin enforces limits on the number of files and total size that can be uploaded in a single drop. These limits can be tuned in `nuxeo.conf` to match your deployment constraints (network speed, server capacity, Nuxeo cluster setup, etc.):
@@ -278,7 +369,7 @@ If you expect concurrent folder drops or large total volumes, prefer the **S3 di
 
 ## Localization
 
-The plugin ships with **English** (`messages.json`) and **French** (`messages-fr.json`) translations covering every label of the dialog (action button, drop zone, progress phases, errors, stop/confirm/rollback flow, etc.).
+The plugin ships with **English** (`messages.json`) and **French** (`messages-fr.json`) translations covering every label of the dialog (action button, drop zone, progress phases, errors, stop/confirm/rollback flow, etc.) and of the inline drop zone.
 
 To add another language:
 
