@@ -55,6 +55,7 @@ import org.nuxeo.runtime.model.ComponentInstance;
 import org.nuxeo.runtime.model.DefaultComponent;
 import org.nuxeo.runtime.services.config.ConfigurationService;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -63,7 +64,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  * Implementation of the {@link FolderDropService}.
  * <p>
  * Registers an extension point "configuration" that accepts a {@link FolderDropDescriptor}
- * with an optional callbackChain, mimeTypeDenyPatterns, and filterHiddenFiles.
+ * with an optional callbackChain, validationChain, mimeTypeDenyPatterns, and filterHiddenFiles.
  * <p>
  * Contributions are <b>merged</b> in registration order: a contribution that omits an element leaves
  * the previously contributed value untouched. When no contribution provides a filter setting, the
@@ -175,8 +176,9 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
         super.start(context);
         // Fail fast on an invalid deny pattern rather than at the first drop.
         ensurePatterns();
-        log.info("FolderDrop configuration: callbackChain='{}', filterHiddenFiles={}, denyPatterns={}",
-                getCallbackChain(), isFilterHiddenFiles(), denyPatternStrings);
+        log.info("FolderDrop configuration: callbackChain='{}', validationChain='{}', filterHiddenFiles={}, "
+                + "denyPatterns={}", getCallbackChain(), getValidationChain(), isFilterHiddenFiles(),
+                denyPatternStrings);
     }
 
     /**
@@ -209,6 +211,17 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
     public String getCallbackChain() {
         var current = descriptor;
         return current != null ? current.getCallbackChain() : null;
+    }
+
+    @Override
+    public boolean hasValidationChain() {
+        return StringUtils.isNotBlank(getValidationChain());
+    }
+
+    @Override
+    public String getValidationChain() {
+        var current = descriptor;
+        return current != null ? current.getValidationChain() : null;
     }
 
     @Override
@@ -300,34 +313,155 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
 
     @Override
     public String resolveTypes(CoreSession session, String treeJson, String parentPath) {
+        var items = parseTree(treeJson);
+
+        // Re-check the drop limits and the file filters server-side.
+        validateLimits(items);
+        validateFilters(items);
+        validatePresetDocTypes(items);
+
+        if (!hasCallbackChain()) {
+            return resolveDefaults(items);
+        }
+
+        return resolveWithCallback(session, items, parentPath);
+    }
+
+    /**
+     * Parses the tree JSON received from the client, within the {@link #MAX_TREE_JSON_LENGTH} and
+     * {@link #MAX_ITEMS} ceilings.
+     *
+     * @since 2025.8
+     */
+    protected ArrayNode parseTree(String treeJson) {
         if (treeJson != null && treeJson.length() > MAX_TREE_JSON_LENGTH) {
             throw new NuxeoException("Tree JSON is too large (%d bytes). Maximum allowed is %d".formatted(
                     treeJson.length(), MAX_TREE_JSON_LENGTH));
         }
+        JsonNode parsed;
         try {
-            var parsed = OBJECT_MAPPER.readTree(treeJson);
-            if (!(parsed instanceof ArrayNode items)) {
-                throw new NuxeoException("Invalid tree JSON: expected a JSON array");
-            }
-
-            if (items.size() > MAX_ITEMS) {
-                throw new NuxeoException(
-                        "Too many items in tree (%d). Maximum allowed is %d".formatted(items.size(), MAX_ITEMS));
-            }
-
-            // Re-check the drop limits and the file filters server-side.
-            validateLimits(items);
-            validateFilters(items);
-            validatePresetDocTypes(items);
-
-            if (!hasCallbackChain()) {
-                return resolveDefaults(items);
-            }
-
-            return resolveWithCallback(session, items, parentPath);
+            parsed = OBJECT_MAPPER.readTree(treeJson);
         } catch (IOException e) {
             throw new NuxeoException("Failed to parse tree JSON", e);
         }
+        if (!(parsed instanceof ArrayNode items)) {
+            throw new NuxeoException("Invalid tree JSON: expected a JSON array");
+        }
+        if (items.size() > MAX_ITEMS) {
+            throw new NuxeoException(
+                    "Too many items in tree (%d). Maximum allowed is %d".formatted(items.size(), MAX_ITEMS));
+        }
+        return items;
+    }
+
+    @Override
+    public ValidationResult validateTree(CoreSession session, DocumentModel parent, String treeJson) {
+        if (!hasValidationChain()) {
+            return ValidationResult.ACCEPTED;
+        }
+        var items = parseTree(treeJson);
+
+        // The chain sees each item with the same names as the callback chain parameters.
+        var chainItems = OBJECT_MAPPER.createArrayNode();
+        long fileCount = 0;
+        long folderCount = 0;
+        long totalSize = 0;
+        long maxDepth = 0;
+        for (int i = 0; i < items.size(); i++) {
+            if (!(items.get(i) instanceof ObjectNode obj)) {
+                throw new NuxeoException("Invalid tree item at index %d: expected a JSON object".formatted(i));
+            }
+            var name = obj.path("name").asText("");
+            var relativePath = obj.path("relativePath").asText(name);
+            var isFolder = obj.path("isFolder").asBoolean(false);
+            var size = isFolder ? 0 : Math.max(0, obj.path("size").asLong(0));
+
+            var item = chainItems.addObject();
+            item.put(PARAM_NAME, name);
+            item.put(PARAM_RELATIVE_PATH, relativePath);
+            item.put(PARAM_IS_FOLDER, isFolder);
+            item.put(PARAM_MIME_TYPE, isFolder ? "" : obj.path("mimeType").asText(""));
+            item.put(PARAM_SIZE, size);
+            item.put(TREE_ITEM_TITLE, StringUtils.defaultIfBlank(obj.path("title").asText(""), name));
+            var docType = getPresetDocType(obj);
+            if (docType != null) {
+                item.put(TREE_ITEM_DOC_TYPE, docType);
+            }
+
+            if (isFolder) {
+                folderCount++;
+            } else {
+                fileCount++;
+                totalSize += size;
+            }
+            maxDepth = Math.max(maxDepth, StringUtils.countMatches(relativePath, '/') + 1);
+        }
+
+        var params = new HashMap<String, Object>();
+        params.put(PARAM_TREE_JSON, chainItems.toString());
+        params.put(PARAM_FILE_COUNT, fileCount);
+        params.put(PARAM_FOLDER_COUNT, folderCount);
+        params.put(PARAM_TOTAL_SIZE, totalSize);
+        params.put(PARAM_MAX_DEPTH, maxDepth);
+
+        var chainId = getValidationChain();
+        try (var ctx = new OperationContext(session)) {
+            ctx.setInput(parent);
+            Framework.getService(AutomationService.class).run(ctx, chainId, params);
+            return readValidationResult(chainId, ctx.get(VALIDATION_RESULT_CTX_VAR));
+        } catch (OperationException e) {
+            throw new NuxeoException("Validation chain '%s' failed: %s".formatted(chainId, getRootMessage(e)), e);
+        }
+    }
+
+    /**
+     * Reads the {@link #VALIDATION_RESULT_CTX_VAR} value set by the validation chain. An invalid value
+     * fails: when in doubt, the import must not start.
+     *
+     * @since 2025.8
+     */
+    protected ValidationResult readValidationResult(String chainId, Object result) {
+        if (result == null) {
+            return ValidationResult.ACCEPTED;
+        }
+        if (!(result instanceof String resultStr)) {
+            throw new NuxeoException("Validation chain '%s' must set %s to a JSON string, got a %s".formatted(
+                    chainId, VALIDATION_RESULT_CTX_VAR, result.getClass().getName()));
+        }
+        if (StringUtils.isBlank(resultStr)) {
+            return ValidationResult.ACCEPTED;
+        }
+        JsonNode json;
+        try {
+            json = OBJECT_MAPPER.readTree(resultStr);
+        } catch (IOException e) {
+            throw new NuxeoException("Validation chain '%s' set %s to invalid JSON: %s".formatted(chainId,
+                    VALIDATION_RESULT_CTX_VAR, e.getMessage()), e);
+        }
+        if (!json.isObject()) {
+            throw new NuxeoException("Validation chain '%s' must set %s to a JSON object".formatted(chainId,
+                    VALIDATION_RESULT_CTX_VAR));
+        }
+        if (!json.path("rejected").asBoolean(false)) {
+            return ValidationResult.ACCEPTED;
+        }
+        var message = json.path("message").asText("");
+        return new ValidationResult(true, StringUtils.isBlank(message) ? null : message);
+    }
+
+    /**
+     * Returns the message of the deepest cause that has one: automation wraps the actual error.
+     *
+     * @since 2025.8
+     */
+    protected static String getRootMessage(Throwable e) {
+        var rootMessage = e.getMessage();
+        for (var cause = e.getCause(); cause != null; cause = cause.getCause()) {
+            if (cause.getMessage() != null) {
+                rootMessage = cause.getMessage();
+            }
+        }
+        return rootMessage;
     }
 
     /**
@@ -548,17 +682,9 @@ public class FolderDropServiceImpl extends DefaultComponent implements FolderDro
                     setDefaultDocType(obj, isFolder);
                 }
             } catch (OperationException | IOException e) {
-                var rootMessage = e.getMessage();
-                var cause = e.getCause();
-                while (cause != null) {
-                    if (cause.getMessage() != null) {
-                        rootMessage = cause.getMessage();
-                    }
-                    cause = cause.getCause();
-                }
                 throw new NuxeoException(
                         "Callback chain '%s' failed for item '%s': %s".formatted(chainId, relativePath,
-                                rootMessage),
+                                getRootMessage(e)),
                         e);
             }
         }

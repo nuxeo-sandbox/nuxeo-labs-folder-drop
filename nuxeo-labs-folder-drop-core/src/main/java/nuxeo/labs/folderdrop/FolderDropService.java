@@ -62,6 +62,79 @@ public interface FolderDropService {
     String PARAM_RELATIVE_PATH = "relative_path";
 
     /**
+     * Context variable the validation chain sets to reject the import. Expected format:
+     * {@code {"rejected": true, "message": "Why"}}. Not set, or {@code rejected} not true: accepted.
+     *
+     * @since 2025.8
+     */
+    String VALIDATION_RESULT_CTX_VAR = "FolderDrop_ValidationResult";
+
+    /**
+     * Parameter passed to the validation chain: JSON array of every item to import. Each item has the
+     * {@link #PARAM_NAME}, {@link #PARAM_RELATIVE_PATH}, {@link #PARAM_IS_FOLDER}, {@link #PARAM_MIME_TYPE},
+     * {@link #PARAM_SIZE} and {@link #TREE_ITEM_TITLE} fields, plus {@link #TREE_ITEM_DOC_TYPE} when the type
+     * is already known.
+     *
+     * @since 2025.8
+     */
+    String PARAM_TREE_JSON = "tree_json";
+
+    /**
+     * Parameter passed to the validation chain: the number of files.
+     *
+     * @since 2025.8
+     */
+    String PARAM_FILE_COUNT = "file_count";
+
+    /**
+     * Parameter passed to the validation chain: the number of folders.
+     *
+     * @since 2025.8
+     */
+    String PARAM_FOLDER_COUNT = "folder_count";
+
+    /**
+     * Parameter passed to the validation chain: the total size of the files, in bytes.
+     *
+     * @since 2025.8
+     */
+    String PARAM_TOTAL_SIZE = "total_size";
+
+    /**
+     * Parameter passed to the validation chain: the deepest level, 1 when there are only top-level items.
+     *
+     * @since 2025.8
+     */
+    String PARAM_MAX_DEPTH = "max_depth";
+
+    /**
+     * Field of a {@link #PARAM_TREE_JSON} item: the title the document will get.
+     *
+     * @since 2025.8
+     */
+    String TREE_ITEM_TITLE = "title";
+
+    /**
+     * Field of a {@link #PARAM_TREE_JSON} item, present only when the type is already known: chosen by the
+     * user for a file, already resolved for a folder. Absent means "automatic".
+     *
+     * @since 2025.8
+     */
+    String TREE_ITEM_DOC_TYPE = "doc_type";
+
+    /**
+     * Outcome of {@link #validateTree}.
+     *
+     * @param rejected true when the validation chain rejected the import
+     * @param message why, as set by the chain (may be an i18n key); null when accepted or not given
+     * @since 2025.8
+     */
+    record ValidationResult(boolean rejected, String message) {
+
+        public static final ValidationResult ACCEPTED = new ValidationResult(false, null);
+    }
+
+    /**
      * Event name fired after a folder drop import completes (success, partial, or failure).
      * <p>
      * The event is a {@code DocumentEventContext} on the parent document, with the following
@@ -89,6 +162,20 @@ public interface FolderDropService {
      * Returns the configured callback chain ID, or null if none.
      */
     String getCallbackChain();
+
+    /**
+     * Returns true if a validation chain is configured.
+     *
+     * @since 2025.8
+     */
+    boolean hasValidationChain();
+
+    /**
+     * Returns the configured validation chain ID, or null if none.
+     *
+     * @since 2025.8
+     */
+    String getValidationChain();
 
     /**
      * Returns true if hidden files (names starting with '.') should be filtered.
@@ -199,4 +286,27 @@ public interface FolderDropService {
      * @since 2025.7
      */
     String getSubtypes(CoreSession session, DocumentModel parent);
+
+    /**
+     * Runs the validation chain on a tree about to be dropped into {@code parent}, before anything is
+     * uploaded. Accepts right away when no validation chain is configured.
+     * <p>
+     * Input JSON is the same array of items as {@link #resolveTypes}, plus an optional {@code title}; a
+     * non-blank {@code docType} is the type already known for the item. The chain receives the
+     * {@link #PARAM_TREE_JSON}, {@link #PARAM_FILE_COUNT}, {@link #PARAM_FOLDER_COUNT},
+     * {@link #PARAM_TOTAL_SIZE} and {@link #PARAM_MAX_DEPTH} parameters, with {@code parent} as input, and
+     * rejects the import by setting {@link #VALIDATION_RESULT_CTX_VAR}.
+     * <p>
+     * Like the other checks, this is <b>not</b> a security control: a client that never calls it is not
+     * subject to it.
+     *
+     * @param session the core session
+     * @param parent the container the tree is dropped into
+     * @param treeJson the JSON array of items
+     * @return the outcome
+     * @throws org.nuxeo.ecm.core.api.NuxeoException when the tree is invalid, the chain fails, or the chain
+     *             sets an invalid result: the import must not start
+     * @since 2025.8
+     */
+    ValidationResult validateTree(CoreSession session, DocumentModel parent, String treeJson);
 }

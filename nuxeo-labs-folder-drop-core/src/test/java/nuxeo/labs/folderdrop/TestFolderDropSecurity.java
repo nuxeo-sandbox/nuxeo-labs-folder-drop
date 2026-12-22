@@ -206,6 +206,34 @@ public class TestFolderDropSecurity {
         assertNotNull(runAsUser(FolderDropGetSubtypesOp.ID, getSubtypesParams()));
     }
 
+    // ==================== FolderDrop.ValidateTree ====================
+
+    protected Map<String, Object> validateTreeParams() {
+        var params = new HashMap<String, Object>();
+        params.put("parentId", testFolder.getId());
+        params.put("treeJson", TREE_JSON);
+        return params;
+    }
+
+    @Test
+    public void testValidateTreeIsDeniedWithoutAddChildren() {
+        grant(SecurityConstants.READ);
+        try {
+            runAsUser(FolderDropValidateTreeOp.ID, validateTreeParams());
+            fail("Expected a DocumentSecurityException: the user only has Read");
+        } catch (OperationException | NuxeoException e) {
+            var message = getRootMessage(e);
+            assertTrue(message, message.contains(SecurityConstants.ADD_CHILDREN));
+            assertTrue(message, message.contains(USER));
+        }
+    }
+
+    @Test
+    public void testValidateTreeIsAllowedWithAddChildren() throws OperationException {
+        grant(SecurityConstants.READ_WRITE);
+        assertNotNull(runAsUser(FolderDropValidateTreeOp.ID, validateTreeParams()));
+    }
+
     // ==================== FolderDrop.RollbackImport ====================
 
     /** Creates a child of the test folder using {@code creatorSession} and returns its id. */

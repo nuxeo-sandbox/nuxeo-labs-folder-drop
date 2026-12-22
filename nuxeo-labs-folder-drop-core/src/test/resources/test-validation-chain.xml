@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component name="nuxeo.labs.folderdrop.test.validation">
+
+  <require>nuxeo.labs.folderdrop.FolderDropService</require>
+
+  <extension target="nuxeo.labs.folderdrop.FolderDropService" point="configuration">
+    <configuration>
+      <validationChain>javascript.testFolderDropValidation</validationChain>
+    </configuration>
+  </extension>
+
+  <!--
+    Test validation chain. Behaves according to the file names found in the tree:
+      throw.txt          -> throws
+      not-a-string.txt   -> sets FolderDrop_ValidationResult to a number
+      invalid-json.txt   -> sets it to a string that is not JSON
+      not-rejected.txt   -> sets {"rejected": false, "message": "ignored"}
+      no-message.txt     -> rejects without a message
+      echo.txt           -> rejects with, as message, everything it received
+    Otherwise, rejects when the tree is deeper than 2 levels, and accepts (sets nothing) else.
+  -->
+  <extension target="org.nuxeo.automation.scripting.internals.AutomationScriptingComponent" point="operation">
+    <scriptedOperation id="javascript.testFolderDropValidation">
+      <inputType>document</inputType>
+      <outputType>document</outputType>
+      <category>javascript</category>
+      <param name="tree_json" type="string"/>
+      <param name="file_count" type="long"/>
+      <param name="folder_count" type="long"/>
+      <param name="total_size" type="long"/>
+      <param name="max_depth" type="long"/>
+      <description>Test validation chain for FolderDrop</description>
+      <script><![CDATA[function run(input, params) {
+        var items = JSON.parse(params.tree_json);
+        var names = items.map(function(item) { return item.name; });
+        function has(name) {
+          return names.indexOf(name) !== -1;
+        }
+
+        if (has("throw.txt")) {
+          throw new Error("Validation boom");
+        }
+        if (has("not-a-string.txt")) {
+          ctx.FolderDrop_ValidationResult = 42;
+        } else if (has("invalid-json.txt")) {
+          ctx.FolderDrop_ValidationResult = "not json";
+        } else if (has("not-rejected.txt")) {
+          ctx.FolderDrop_ValidationResult = JSON.stringify({ rejected: false, message: "ignored" });
+        } else if (has("no-message.txt")) {
+          ctx.FolderDrop_ValidationResult = JSON.stringify({ rejected: true });
+        } else if (has("echo.txt")) {
+          ctx.FolderDrop_ValidationResult = JSON.stringify({
+            rejected: true,
+            message: JSON.stringify({
+              input: input.path,
+              file_count: Number(params.file_count),
+              folder_count: Number(params.folder_count),
+              total_size: Number(params.total_size),
+              max_depth: Number(params.max_depth),
+              items: items
+            })
+          });
+        } else if (params.max_depth > 2) {
+          ctx.FolderDrop_ValidationResult = JSON.stringify({ rejected: true, message: "At most 2 levels" });
+        }
+        return input;
+      }]]></script>
+    </scriptedOperation>
+  </extension>
+
+</component>

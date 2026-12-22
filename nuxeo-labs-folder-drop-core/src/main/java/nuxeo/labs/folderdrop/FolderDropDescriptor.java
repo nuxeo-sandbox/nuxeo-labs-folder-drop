@@ -39,6 +39,7 @@ import org.nuxeo.common.xmap.annotation.XObject;
  * &lt;extension target="nuxeo.labs.folderdrop.FolderDropService" point="configuration"&gt;
  *   &lt;configuration&gt;
  *     &lt;callbackChain&gt;myChainId&lt;/callbackChain&gt;
+ *     &lt;validationChain&gt;myValidationChainId&lt;/validationChain&gt;
  *     &lt;mimeTypeDenyPatterns&gt;video/.*,application/x-executable&lt;/mimeTypeDenyPatterns&gt;
  *     &lt;filterHiddenFiles&gt;true&lt;/filterHiddenFiles&gt;
  *   &lt;/configuration&gt;
@@ -53,6 +54,10 @@ public class FolderDropDescriptor {
     @XNode("callbackChain")
     protected String callbackChain;
 
+    /** @since 2025.8 */
+    @XNode("validationChain")
+    protected String validationChain;
+
     @XNode("mimeTypeDenyPatterns")
     protected String mimeTypeDenyPatterns;
 
@@ -61,6 +66,15 @@ public class FolderDropDescriptor {
 
     public String getCallbackChain() {
         return callbackChain;
+    }
+
+    /**
+     * Returns the ID of the chain validating the whole tree before the upload, or null when not contributed.
+     *
+     * @since 2025.8
+     */
+    public String getValidationChain() {
+        return validationChain;
     }
 
     public String getMimeTypeDenyPatterns() {
@@ -109,6 +123,9 @@ public class FolderDropDescriptor {
         }
         if (other.callbackChain != null) {
             callbackChain = other.callbackChain;
+        }
+        if (other.validationChain != null) {
+            validationChain = other.validationChain;
         }
         if (other.mimeTypeDenyPatterns != null) {
             mimeTypeDenyPatterns = other.mimeTypeDenyPatterns;

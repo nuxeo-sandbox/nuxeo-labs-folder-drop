@@ -758,10 +758,11 @@ Contributors:
 
     /** First line of the server message carried by a failed request, as a Promise. */
     _errorText: function(err) {
+      var self = this;
       var promise;
-      if (err && err.response && typeof err.response.json === 'function') {
-        promise = err.response.json().then(function(body) {
-          return body && body.message ? body.message : (err.message || String(err));
+      if (err && err.response && typeof err.response.text === 'function') {
+        promise = err.response.text().then(function(text) {
+          return self._serverMessage(text) || err.message || String(err);
         }).catch(function() {
           return err.message || String(err);
         });
@@ -769,9 +770,31 @@ Contributors:
         promise = Promise.resolve((err && err.message) || String(err));
       }
       return promise.then(function(message) {
-        var firstLine = String(message).split('\n')[0];
+        // Automation prefixes the actual error with "Failed to invoke operation: <id>, " (twice)
+        var firstLine = String(message).split('\n')[0].replace(/^(Failed to invoke operation:? [\w.-]+, )+/, '');
         return firstLine.length > 200 ? firstLine.substring(0, 200) + '...' : firstLine;
       });
+    },
+
+    /**
+     * The "message" of a server error body, or null. When stack traces are enabled (dev mode), a long one
+     * may arrive truncated and the JSON does not parse: "message" comes first, so it is extracted by hand.
+     */
+    _serverMessage: function(text) {
+      try {
+        var body = JSON.parse(text);
+        return (body && body.message) || null;
+      } catch (e) {
+        var match = /"message"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(text || '');
+        if (!match) {
+          return null;
+        }
+        try {
+          return JSON.parse('"' + match[1] + '"');
+        } catch (e2) {
+          return match[1];
+        }
+      }
     },
 
     /* ===================================================================

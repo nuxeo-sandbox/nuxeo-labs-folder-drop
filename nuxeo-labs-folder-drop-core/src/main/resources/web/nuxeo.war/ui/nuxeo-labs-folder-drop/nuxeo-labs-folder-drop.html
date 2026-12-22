@@ -31,6 +31,7 @@ Contributors:
     <nuxeo-operation id="notifyDoneOp" op="FolderDrop.NotifyDone"></nuxeo-operation>
     <nuxeo-operation id="rollbackImportOp" op="FolderDrop.RollbackImport"></nuxeo-operation>
     <nuxeo-operation id="getSubtypesOp" op="FolderDrop.GetSubtypes"></nuxeo-operation>
+    <nuxeo-operation id="validateTreeOp" op="FolderDrop.ValidateTree"></nuxeo-operation>
 
     <!-- The action button -->
     <template is="dom-if" if="[[display]]">
@@ -131,6 +132,14 @@ Contributors:
         <hr>
       </template>
 
+      <!-- Phase: Validation chain, before anything is uploaded -->
+      <template is="dom-if" if="[[_showValidatingProgress]]">
+        <div class="progress-section">
+          <div class="progress-label">[[i18n('folderDrop.progress.validating')]]</div>
+          <paper-progress indeterminate></paper-progress>
+        </div>
+      </template>
+
       <!-- Phase: Upload files -->
       <template is="dom-if" if="[[_showUploadProgress]]">
         <div class="progress-section">
@@ -205,7 +214,7 @@ Contributors:
         </paper-button>
 
         <!-- Stop upload (visible only while uploading) -->
-        <template is="dom-if" if="[[_showStopButton(_uploading)]]">
+        <template is="dom-if" if="[[_showStopButton(_uploading, _showValidatingProgress)]]">
           <paper-button on-tap="_onStopClicked" disabled="[[_stopRequested]]">
             [[i18n('folderDrop.dialog.stopUpload')]]
           </paper-button>

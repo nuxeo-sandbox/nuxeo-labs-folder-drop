@@ -6,6 +6,7 @@
     <operation class="nuxeo.labs.folderdrop.FolderDropNotifyDoneOp"/>
     <operation class="nuxeo.labs.folderdrop.FolderDropRollbackImportOp"/>
     <operation class="nuxeo.labs.folderdrop.FolderDropGetSubtypesOp"/>
+    <operation class="nuxeo.labs.folderdrop.FolderDropValidateTreeOp"/>
   </extension>
 
 </component>

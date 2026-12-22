@@ -9,6 +9,7 @@ Drag-and-drop folder import for Nuxeo Web UI (LTS 2025):
   * S3 direct upload
   * Configurable file filtering
   * Custom document type resolution via callback chain
+  * Optional validation chain that can reject an import before anything is uploaded
   * Server-side event on completion.
   * Users can optionally choose the document type and set the properties of each file before uploading (**Set properties**, like the Web UI import dialog).
   * Includes a Stop button that pauses the import and lets the user keep or permanently delete what was already created.
@@ -89,7 +90,7 @@ The **Set properties** button is displayed by default. To hide it, override the 
 
 ### 4. Upload
 
-Click **Upload** to start the import. The dialog shows progress through each phase:
+Click **Upload** to start the import. When a [validation chain](#validation-chain) is configured, the import is first checked ("Checking the import...") and may be rejected before anything is uploaded. The dialog then shows progress through each phase:
 
 1. **Uploading files** — Files are uploaded to a batch on the server, with a progress bar showing the count (e.g., "Uploading files... (5/12)"). The name and size of the file currently being uploaded are displayed below the progress bar. For large files (> 10 MB), an additional animated progress bar indicates the upload is still in progress.
 2. **Resolving document types** — If a callback chain is configured (see [Callback Chain](#callback-chain) below), an indeterminate progress bar is shown while the server resolves document types
@@ -471,6 +472,88 @@ The type the user chooses in the [Set properties](#3-set-properties-optional) ed
 
 The types offered for a file depend on the type of its folder, so the folder types are resolved as soon as the user opens the editor: the chain runs for the folders at that moment, with only folders in the tree. They are not resolved again at upload time, so the chain runs exactly once per item.
 
+## Validation Chain
+
+An optional **validation chain** sees the whole tree when the user clicks **Upload**, before any file is uploaded, and can reject the import with a message. Use it for business rules that need the whole tree and its context (target container, user): maximum depth, naming conventions, accepted file types in a given place, types chosen in **Set properties**, etc. For global limits on the number of files or the total size, use the `maxFiles` / `maxTotalSizeInBytes` [properties](#configuration) instead.
+
+> [!IMPORTANT]
+> Like the other checks of this plugin, this is **not a security control**: the Web UI calls it, but a client that never calls `FolderDrop.ValidateTree` is not subject to it. For real enforcement, use a listener on document creation.
+
+### Configuration
+
+```xml
+<extension target="nuxeo.labs.folderdrop.FolderDropService" point="configuration">
+  <configuration>
+    <validationChain>javascript.myValidationChain</validationChain>
+  </configuration>
+</extension>
+```
+
+### Validation Chain Syntax
+
+The chain is called **once per Upload click**, for the whole tree. Parameter names follow the same convention as the [callback chain](#chain-syntax):
+
+| | Type | Description |
+|---|------|-------------|
+| **Input** | `document` | The container the tree is dropped into |
+| **`tree_json`** | `String` | JSON array of every item to import, files and folders (see below) |
+| **`file_count`** | `long` | Number of files |
+| **`folder_count`** | `long` | Number of folders |
+| **`total_size`** | `long` | Total size of the files, in bytes |
+| **`max_depth`** | `long` | Deepest level: 1 when there are only top-level items |
+
+Each item of `tree_json` has the same names as the callback chain parameters, plus `title` and `doc_type`:
+
+| Field | Description |
+|---|---|
+| `name`, `relative_path`, `is_folder`, `mime_type`, `size` | As for the [callback chain](#chain-syntax) |
+| `title` | The title the document will get: the one set in **Set properties**, or the name |
+| `doc_type` | Present **only when the type is already known**: chosen by the user for a file, already resolved for a folder (when the user opened **Set properties**). Absent means "automatic": decided later by the callback chain or by `FileManager.Import`. |
+
+To reject the import, the chain sets the context variable `FolderDrop_ValidationResult` to a JSON string:
+
+```json
+{"rejected": true, "message": "Why the import is rejected"}
+```
+
+If the variable is not set, or `rejected` is not `true`, the upload starts. `message` is displayed as is, or translated when it is an i18n key of the Web UI.
+
+### Example Validation Chain (Automation Scripting)
+
+Declare the `tree_json` (string), `file_count`, `folder_count`, `total_size` and `max_depth` (long) parameters in the chain definition: like for the callback chain, undeclared parameters are `undefined`.
+
+```javascript
+// input is the container the tree is dropped into
+function run(input, params) {
+  var items = JSON.parse(params.tree_json);
+  var message = null;
+
+  if (params.max_depth > 3) {
+    message = "At most 3 levels of folders, please.";
+  } else if (input.type === "ContractRoom") {
+    var notPdf = items.filter(function(item) {
+      return !item.is_folder && item.mime_type !== "application/pdf";
+    });
+    if (notPdf.length > 0) {
+      message = "Only PDF files are accepted here: " + notPdf[0].relative_path + " is not a PDF.";
+    }
+  }
+
+  if (message) {
+    ctx.FolderDrop_ValidationResult = JSON.stringify({ rejected: true, message: message });
+  }
+  return input;
+}
+```
+
+### Behavior With a Validation Chain
+
+- When the user clicks **Upload** (after the **Set properties** form of the current file is checked), the dialog displays "Checking the import..." while the chain runs.
+- **Rejected**: the dialog displays "Import rejected: _message_". Nothing was uploaded; the tree and the **Set properties** settings are kept, so the user can change them and click **Upload** again.
+- **The chain fails** (exception, unknown chain, invalid `FolderDrop_ValidationResult`): the dialog displays "Could not check the import: _error_" and the upload does not start.
+- No `folderDropImportDone` event is fired in either case: nothing was uploaded or created.
+- `FolderDrop.ResolveTypes`, and so the **Set properties** editor, never runs the validation chain.
+
 ## Server-Side API
 
 ### Automation Operation: `FolderDrop.ResolveTypes`
@@ -513,16 +596,32 @@ An item received with a non-blank `docType` keeps it: it is neither defaulted no
 
 `parentSubtypes` lists the types allowed in the parent. `containerSubtypes` lists, for each folderish type, the types allowed in a new document of that type: the dropped folders do not exist yet, so the `subtypes` enricher of an existing document cannot be used. Both honor the UI types local configuration of the parent, which new descendants inherit. Types are not filtered on their facets: the caller decides, using `types`. `hasCallbackChain` tells whether a callback chain may set the type of the files left on "Automatic".
 
+### Automation Operation: `FolderDrop.ValidateTree`
+
+> [!NOTE]
+> Called internally when the user clicks **Upload**, see [Validation Chain](#validation-chain). Documented for transparency.
+
+| | |
+|---|---|
+| **ID** | `FolderDrop.ValidateTree` |
+| **Input** | None |
+| **Parameters** | `parentId` (String, required) — UUID of the drop-target parent. The caller must hold `AddChildren` on it. |
+| | `treeJson` (String, required) — JSON array describing the tree, same items as `FolderDrop.ResolveTypes`, plus an optional `title`. A non-blank `docType` is a type already known. |
+| **Output** | `Blob` — `{"rejected": true\|false, "message": "..."}` (`message` is `null` when accepted) |
+
+Without a validation chain, it accepts right away. When the chain fails or sets an invalid result, the operation fails: the import must not start.
+
 ### Extension Point: `configuration`
 
 | Target | `nuxeo.labs.folderdrop.FolderDropService` |
 |--------|------------------------------------------|
 | Point | `configuration` |
 | Descriptor | `<callbackChain>chainId</callbackChain>` |
+| | `<validationChain>chainId</validationChain>` |
 | | `<mimeTypeDenyPatterns>regex1,regex2</mimeTypeDenyPatterns>` |
 | | `<filterHiddenFiles>true\|false</filterHiddenFiles>` |
 
-All three elements are optional and contributions are **merged**: an omitted element keeps the previously contributed value, and the two filter elements fall back to the matching `org.nuxeo.web.ui.folderDrop.*` property when no contribution provides them.
+All elements are optional and contributions are **merged**: an omitted element keeps the previously contributed value, and the two filter elements fall back to the matching `org.nuxeo.web.ui.folderDrop.*` property when no contribution provides them.
 
 ### Automation Operation: `FolderDrop.NotifyDone`
 

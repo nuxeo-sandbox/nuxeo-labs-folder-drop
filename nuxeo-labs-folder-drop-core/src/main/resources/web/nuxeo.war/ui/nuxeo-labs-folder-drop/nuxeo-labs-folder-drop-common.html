@@ -118,6 +118,12 @@ Contributors:
         value: false
       },
 
+      // --- Validation phase (validation chain, before the upload) ---
+      _showValidatingProgress: {
+        type: Boolean,
+        value: false
+      },
+
       // --- Resolving phase (callback chain only) ---
       _showResolvingProgress: {
         type: Boolean,
@@ -345,7 +351,7 @@ Contributors:
 
     /**
      * Sentinel used to short-circuit the upload chain when the user confirms Stop.
-     * Detected in _startUpload's catch and treated as a non-error abort.
+     * Detected in _uploadAndImport's catch and treated as a non-error abort.
      */
     _STOP_SENTINEL: '__FOLDER_DROP_STOP__',
 
@@ -472,9 +478,12 @@ Contributors:
       });
     },
 
-    /** True while Stop is allowed (used by the templates). */
-    _showStopButton: function(_uploading) {
-      return _uploading;
+    /**
+     * True while Stop is allowed (used by the templates). Not while the validation chain runs: nothing
+     * is uploaded yet, and the upload does not start if the import is rejected.
+     */
+    _showStopButton: function(_uploading, _showValidatingProgress) {
+      return _uploading && !_showValidatingProgress;
     },
 
     /** Body text for the confirmation modal. */
@@ -541,6 +550,7 @@ Contributors:
       this._uploadProgressValue = 0;
       this._uploadProgressMax = 100;
       this._uploadDone = false;
+      this._showValidatingProgress = false;
       this._showResolvingProgress = false;
       this._resolvingDone = false;
       this._showImportProgress = false;
@@ -1241,6 +1251,75 @@ Contributors:
       });
       this._droppedFolderCount = droppedFolderCount;
       this._droppedFileCount = droppedFileCount;
+
+      // Step 0: the validation chain, if any, accepts or rejects the import before anything is uploaded
+      this._showValidatingProgress = true;
+      this._validateTree().then(function(validation) {
+        self._showValidatingProgress = false;
+        if (validation && validation.rejected) {
+          // The chain may give an i18n key: i18n() returns the text itself when it is not one
+          var reason = validation.message ? ': ' + self.i18n(validation.message) : '';
+          self._onUploadNotStarted(self.i18n('folderDrop.error.rejected') + reason);
+          return;
+        }
+        self._uploadAndImport();
+      }, function(err) {
+        console.error('[nuxeo-labs-folder-drop] Validation failed:', err);
+        self._showValidatingProgress = false;
+        self._errorText(err).then(function(message) {
+          self._onUploadNotStarted(self.i18n('folderDrop.error.validationFailed') + ': ' + message);
+        });
+      });
+    },
+
+    /**
+     * Sends the tree to FolderDrop.ValidateTree: every item, with its effective title, and its type
+     * when it is already known (chosen by the user for a file, resolved by the editor for a folder).
+     * Resolves to {rejected, message}. Accepted right away by the server when no chain is configured.
+     */
+    _validateTree: function() {
+      var self = this;
+      var tree = this._items.map(function(item) {
+        var obj = {
+          name: item.name,
+          relativePath: item.relativePath,
+          isFolder: item.isFolder,
+          mimeType: item.mimeType || '',
+          size: item.size || 0,
+          title: self._effectiveTitle(item)
+        };
+        var docType = self._presetDocType(item);
+        if (docType) {
+          obj.docType = docType;
+        }
+        return obj;
+      });
+      var op = this.$.validateTreeOp;
+      op.params = {
+        parentId: this.document.uid,
+        treeJson: JSON.stringify(tree)
+      };
+      op.input = undefined;
+      return op.execute().then(this._readOperationJson);
+    },
+
+    /**
+     * The validation chain rejected the import, or could not run: nothing was uploaded. The tree and the
+     * "Set properties" settings are kept, so the user can change them and click Upload again.
+     */
+    _onUploadNotStarted: function(message) {
+      this._resetRunState();
+      this._canUpload = true;
+      this._errorMessage = message;
+      // Leaving the editor skipped this check, as the upload was about to start
+      if (this._duplicateTitlesKey !== undefined && this._topLevelTitlesKey() !== this._duplicateTitlesKey) {
+        this._refreshDuplicates();
+      }
+    },
+
+    /** The import itself, once validated: upload, type resolution, then folder and file creation. */
+    _uploadAndImport: function() {
+      var self = this;
 
       // Step 1: Upload all files to a batch
       this._uploadFiles().then(function(batchId) {

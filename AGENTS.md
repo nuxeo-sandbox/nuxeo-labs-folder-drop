@@ -30,7 +30,7 @@ Both elements share all common logic via `FolderDropCommonBehavior` defined in `
 
 `FolderDropCommonBehavior` provides:
 - All shared properties, tree reading, config validation, drag & drop, duplicate check
-- Upload orchestration (`_startUpload`): calls `this._uploadFiles()` then resolve types → create folders → import files
+- Upload orchestration (`_startUpload`): validation chain (`_validateTree`), then `_uploadAndImport()` calls `this._uploadFiles()` then resolve types → create folders → import files
 - Each concrete element must implement `_uploadFiles()` returning `Promise<batchId>` and optionally `_resetUploader()` for cleanup
 
 ### "Set Properties" Editor
@@ -79,7 +79,7 @@ While uploading, a **Stop upload** button is shown. It is implemented as a pause
 
 - `FolderDropCommonBehavior._onStopClicked()` sets `_stopRequested = true` and opens a confirmation modal.
 - Each per-item step in `_uploadFiles()` (default element only), `_createFolders()` and `_importFiles()` starts with `return self._awaitResume()`. That helper resolves immediately if no stop was requested, otherwise returns a Promise that the modal handlers resolve (Resume) or reject with the `_STOP_SENTINEL` (`__FOLDER_DROP_STOP__`).
-- `_startUpload()`'s `.catch()` detects the sentinel: it skips the error UI, optionally calls `_rollbackImport()`, then `_deleteBatch()` and `_notifyDone('aborted', null, 'kept'|'rolled-back')`.
+- `_uploadAndImport()`'s `.catch()` detects the sentinel: it skips the error UI, optionally calls `_rollbackImport()`, then `_deleteBatch()` and `_notifyDone('aborted', null, 'kept'|'rolled-back')`.
 - **Top-level UUIDs** (folders and files whose `relativePath` has no `/`) are accumulated in `_topLevelCreatedIds` during `_createFolders` and `_importFiles`. Only those are sent to the server for rollback — Nuxeo cascades the deletion to children.
 - **`_stopDecision` (`null` | `'keep'` | `'rollback'`) is the key to correctness.** The user can confirm the modal while an item is still in flight, i.e. when NO `_awaitResume()` promise is pending and there is therefore nothing to reject. `_confirmStop()` records the decision so the next `_awaitResume()` rejects immediately. Without it the dialog hangs forever (modal, ESC disabled, Close disabled). Never make `_onConfirmStop*` rely solely on `_stopReject` being set.
 - **S3 element implements `_abortInFlightUpload()`** (called by `_confirmStop()`), which calls `Nuxeo.UploaderBehavior.cancelBatch()` and rejects `_uploadReject` with the sentinel. It no longer overrides `_onConfirmStopKeep` / `_onConfirmStopDelete`.
@@ -90,10 +90,11 @@ Server side, `FolderDrop.RollbackImport` performs a **hard delete** (`CoreSessio
 
 1. Drop folder(s) onto drop zone in dialog
 2. JS reads tree recursively via `webkitGetAsEntry()` + `readEntries()`
-3. Files uploaded to a single batch (method depends on which element is active)
-4. `FolderDrop.ResolveTypes` operation called with tree JSON
-5. Folders created top-down via REST API
-6. Files imported via FileManager.Import (default) or explicit creation (with callback)
+3. On Upload: `FolderDrop.ValidateTree` (validation chain, if any) — rejected or failed means nothing is uploaded
+4. Files uploaded to a single batch (method depends on which element is active)
+5. `FolderDrop.ResolveTypes` operation called with tree JSON
+6. Folders created top-down via REST API
+7. Files imported via FileManager.Import (default) or explicit creation (with callback)
 
 ### Callback Chain Contract
 
@@ -102,6 +103,16 @@ Server side, `FolderDrop.RollbackImport` performs a **hard delete** (`CoreSessio
 - **Must set**: context variable `FolderDrop_Result` = JSON string `{"docType": "MyType"}`
 - If the chain does not set `FolderDrop_Result`, or sets it without a `docType`, the server falls back to its built-in defaults ("Folder" / FileManager.Import).
 - Items received with a non-blank `docType` are **not** passed to the chain and keep their type (`FolderDropServiceImpl.getPresetDocType()`); `validatePresetDocTypes()` checks the type exists and is folderish for a folder.
+
+### Validation Chain Contract (`FolderDrop.ValidateTree`)
+
+- Optional `<validationChain>`, run **once per Upload click, before anything is uploaded**: step 0 of `_startUpload()` (`_validateTree()`), the upload and the rest live in `_uploadAndImport()`. Deliberately NOT inside `ResolveTypes`: it runs after the upload, and the editor calls it with folders only (`_fetchFolderTypes()`).
+- **Input**: target container. **Parameters** (snake_case, like the callback chain): `tree_json`, `file_count`, `folder_count`, `total_size`, `max_depth` (1 = top-level only).
+- `tree_json` items use the callback chain names (`name`, `relative_path`, `is_folder`, `mime_type`, `size`) plus `title` (effective title) and `doc_type`, present **only when the type is known**: user's choice for a file, `_folderTypes` for a folder (only when the editor was opened). Absent = automatic. The client sends camelCase (`docType`, `title`...), the server converts.
+- **Result**: `FolderDrop_ValidationResult` = JSON string `{"rejected": true, "message": "..."}`; not set or `rejected` not true = accepted. `message` goes through `i18n()`, which returns the text itself when it is not a key.
+- **Fail closed** (maintainer's decision): chain exception, unknown chain, non-string / invalid JSON result → `NuxeoException`, the client shows "Could not check the import" and does not upload.
+- Rejected or failed: `_onUploadNotStarted()` keeps the tree and the "Set properties" settings, re-enables Upload, refreshes the duplicates if a title changed. **No `folderDropImportDone` event** (maintainer's decision: nothing uploaded or created). Stop is hidden during the check (`_showStopButton`).
+- Without a validation chain the server accepts right away (one cheap call per upload). Not a security control.
 
 ### Subtypes (`FolderDrop.GetSubtypes`)
 
@@ -113,13 +124,14 @@ Server side, `FolderDrop.RollbackImport` performs a **hard delete** (`CoreSessio
 <extension target="nuxeo.labs.folderdrop.FolderDropService" point="configuration">
   <configuration>
     <callbackChain>myChainId</callbackChain>
+    <validationChain>myValidationChainId</validationChain>
     <filterHiddenFiles>true</filterHiddenFiles>
     <mimeTypeDenyPatterns>application/x-msdownload,application/x-executable</mimeTypeDenyPatterns>
   </configuration>
 </extension>
 ```
 
-All three sub-elements are optional and **contributions are merged in registration order** (`FolderDropDescriptor.merge()`): an omitted element keeps the previously contributed value. A contribution that only sets `<callbackChain>` must NOT reset the filters — that regression is covered by `testCallbackChainContributionKeepsDenyPatterns`.
+All sub-elements are optional and **contributions are merged in registration order** (`FolderDropDescriptor.merge()`): an omitted element keeps the previously contributed value. A contribution that only sets `<callbackChain>` must NOT reset the filters — that regression is covered by `testCallbackChainContributionKeepsDenyPatterns`.
 
 When no contribution provides `filterHiddenFiles` / `mimeTypeDenyPatterns`, the service reads the matching `org.nuxeo.web.ui.folderDrop.*` property from `ConfigurationService` — the exact same source the client reads. There is deliberately no default contribution in `folderdrop-service.xml`, and no `${...}` substitution (that resolves against nuxeo.conf only, which desynchronises client and server).
 
@@ -151,11 +163,12 @@ Nuxeo-Component: OSGI-INF/folderdrop-service.xml,
 ```
 If you add a new XML contribution, you **must** add it to both `MANIFEST.MF` and the corresponding OSGI-INF directory.
 
-If you add a new automation operation Java class, register it in `OSGI-INF/folderdrop-operations.xml`. Currently registered: `FolderDropResolveTypesOp`, `FolderDropNotifyDoneOp`, `FolderDropRollbackImportOp`, `FolderDropGetSubtypesOp`.
+If you add a new automation operation Java class, register it in `OSGI-INF/folderdrop-operations.xml`. Currently registered: `FolderDropResolveTypesOp`, `FolderDropNotifyDoneOp`, `FolderDropRollbackImportOp`, `FolderDropGetSubtypesOp`, `FolderDropValidateTreeOp`.
 
 ## Security Model
 
 - `FolderDrop.ResolveTypes` requires `ADD_CHILDREN` on the parent.
+- `FolderDrop.ValidateTree` requires `ADD_CHILDREN` on the parent. Like the filters and limits, the validation chain is NOT a security control: a client that never calls it bypasses it.
 - `FolderDrop.GetSubtypes` requires `ADD_CHILDREN` on the parent.
 - `FolderDrop.NotifyDone` requires `ADD_CHILDREN` on the parent and validates `status` against `FolderDropNotifyDoneOp.VALID_STATUSES`.
 - `FolderDrop.RollbackImport` hard-deletes (no trash). Every id must be a direct child of `parentId`, created by the caller, and younger than `org.nuxeo.folderDrop.rollbackMaxAgeInSeconds` (default 3600). Deletion is chunked (`DELETE_CHUNK_SIZE`).
@@ -186,7 +199,7 @@ If you add a new automation operation Java class, register it in `OSGI-INF/folde
 - **Never default `batchFileIndex`**: `_importFiles` throws when it is missing. Defaulting to `'0'` silently attaches another file's blob to the document.
 - **`fileIdx` type differs per provider**: the S3 provider passes a `number` (`file.index`), `DefaultUploadProvider` passes a `string` (`BatchBlob.fileIdx`, e.g. `'0'`). Always go through `_normalizeFileIdx()` before comparing with the numeric `item.fileIndex` or indexing `_fileObjects`; send the provider's raw value to the server.
 - **Polymer boolean attributes**: `display` is controlled by attribute presence. `<element display>` = true, `<element>` = false. Never use `display="false"` — that sets it to the string `"false"` which is truthy.
-- **Stop / Rollback**: Both element templates must declare `<nuxeo-operation id="rollbackImportOp" op="FolderDrop.RollbackImport">` and the stop confirmation modal markup. Adding a new per-item async step in `FolderDropCommonBehavior` (e.g. another phase between upload and creation) requires prefixing each iteration with `return self._awaitResume()` so Stop keeps working in that phase. The `_rollingBack` flag drives the spinner shown while server-side rollback is in flight; `_stopShouldRollback` carries the user's modal choice (keep vs delete) into `_startUpload`'s catch handler. All i18n keys must stay in sync between `messages.json` and `messages-fr.json` (60 keys today; check with a diff of the key sets, not by eye).
+- **Stop / Rollback**: Both element templates must declare `<nuxeo-operation id="rollbackImportOp" op="FolderDrop.RollbackImport">` and the stop confirmation modal markup. Adding a new per-item async step in `FolderDropCommonBehavior` (e.g. another phase between upload and creation) requires prefixing each iteration with `return self._awaitResume()` so Stop keeps working in that phase. The `_rollingBack` flag drives the spinner shown while server-side rollback is in flight; `_stopShouldRollback` carries the user's modal choice (keep vs delete) into `_uploadAndImport`'s catch handler. All i18n keys must stay in sync between `messages.json` and `messages-fr.json` (63 keys today; check with a diff of the key sets, not by eye).
 - **Duplicated templates**: the tree, the editor pane and the buttons are duplicated in `nuxeo-labs-folder-drop.html` and `nuxeo-labs-folder-drop-s3.html`. Change both, then diff the two dialog sections.
 
 ## Version Info
