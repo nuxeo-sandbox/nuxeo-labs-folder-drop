@@ -256,7 +256,46 @@ The best place is the **view layout**, above the content listing: full width, al
 It also fits the **metadata layout** with the `compact` attribute, but this layout is displayed in the "Details" card, which the user can collapse.
 
 > [!NOTE]
-> Web UI has no slot above the content listing, so the zone is not displayed anywhere by default. For the built-in types (`Folder`, `Workspace`...), override their view layout in Studio Designer.
+> The zone is not displayed anywhere by default. For the built-in types (`Folder`, `Workspace`...), either override their view layout in Studio Designer, or put the zone in the action row of the content listing (see below), which needs no layout override.
+
+**In the action row of the content listing**
+
+Above the table of the content listing, the row holding the "40 results" counter, the CSV export button and the grid/table toggles is the `RESULTS_ACTIONS` slot. Contributed there with `flex: 1` and an `order` lower than the built-in buttons (the CSV export button is at `-100`), the zone fills the row up to the first button, on every Folderish type. Paste this into your Studio project's custom bundle:
+
+```html
+<nuxeo-slot-content name="folderDropZoneResults" slot="RESULTS_ACTIONS" order="-1000">
+  <template>
+    <nuxeo-filter document="[[document]]" facet="Folderish" permission="AddChildren">
+      <template>
+        <nuxeo-labs-folder-drop-zone document="[[document]]" compact with-set-properties handle-files
+            style="flex: 1; min-width: 240px; margin-right: 16px;
+                   --labs-folder-drop-zone-min-height: 36px;
+                   --labs-folder-drop-zone-padding: 4px 12px;">
+        </nuxeo-labs-folder-drop-zone>
+      </template>
+    </nuxeo-filter>
+  </template>
+</nuxeo-slot-content>
+```
+
+- Keep `compact` and a height of about 36px: the height of the table is computed for a 38px row, so a taller zone pushes the bottom of the table out of the screen.
+- The zone starts after the "N results" counter, which cannot be moved. In an empty folder, the counter is hidden and the zone starts at the left border.
+- When the row is narrower than `min-width` plus the buttons, the zone goes to its own line and the row gets taller.
+- `::part()` selectors do not reach the zone in this place (it is inside the shadow DOM of the listing): use the CSS variables, in the `style` attribute.
+- Search results, collections, favorites and the trash view do not display it.
+
+This contribution probably needs more filters: `facet="Folderish"` matches every container the user can add children to, including `Root`, `Domain`, `WorkspaceRoot` or `SectionRoot`, where users are usually not expected to import a folder tree. Either list the types where the zone makes sense:
+
+```html
+<nuxeo-filter document="[[document]]" type="Folder,OrderedFolder,Workspace" permission="AddChildren">
+```
+
+Or exclude some types with an `expression` (`nuxeo-filter` has no "not this type" attribute):
+
+```html
+<nuxeo-filter document="[[document]]" facet="Folderish" permission="AddChildren"
+    expression="document.type !== 'Root' && document.type !== 'Domain'">
+```
 
 **What the user sees**
 
