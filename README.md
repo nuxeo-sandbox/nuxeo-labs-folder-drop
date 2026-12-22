@@ -46,6 +46,9 @@ Drag one or more folders from your desktop into the drop zone...
 
 <img src="README-Images/02-CheckAndUpload.png" alt="Check preview" width="400">
 
+> [!NOTE]
+> In a Finder list view, expanding a folder and selecting it with its content drops the folder **and** each selected item inside it. The plugin imports these items only once, inside their folder. Browsers do not give the real location of dropped files, so an item dropped at the top level is skipped when it is identical to an item inside another dropped folder: same name, size, modification date and type (and same content for a folder). As a consequence, in the rare case where you drop a folder together with an exact copy of one of its files taken from somewhere else, that copy is only imported inside the folder.
+
 ### 3. Set Properties (Optional)
 
 Click **Set properties** to choose the document type and set the properties of the files before uploading, like the **Add properties** step of the Web UI import dialog. The dialog widens and shows two panes:

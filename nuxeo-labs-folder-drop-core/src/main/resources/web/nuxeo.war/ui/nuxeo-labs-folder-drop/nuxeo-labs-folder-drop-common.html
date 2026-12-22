@@ -868,7 +868,7 @@ Contributors:
       var files = [];
       var self = this;
 
-      function readEntry(entry, parentPath) {
+      function readEntry(entry, parentPath, dropIndex) {
         return new Promise(function(resolve, reject) {
           // Skip hidden files/folders (names starting with '.') if configured
           if (self._filterHiddenFiles && entry.name.charAt(0) === '.') {
@@ -903,7 +903,9 @@ Contributors:
                 isFolder: false,
                 mimeType: fileMimeType,
                 size: file.size,
-                fileIndex: fileIndex
+                lastModified: file.lastModified,
+                fileIndex: fileIndex,
+                dropIndex: dropIndex
               });
               resolve();
             }, reject);
@@ -913,13 +915,14 @@ Contributors:
               relativePath: relativePath,
               isFolder: true,
               mimeType: '',
-              size: 0
+              size: 0,
+              dropIndex: dropIndex
             });
 
             var reader = entry.createReader();
             self._readAllDirectoryEntries(reader).then(function(childEntries) {
               return self._mapWithConcurrency(childEntries, function(child) {
-                return readEntry(child, relativePath);
+                return readEntry(child, relativePath, dropIndex);
               });
             }).then(resolve).catch(reject);
           } else {
@@ -928,11 +931,92 @@ Contributors:
         });
       }
 
-      return this._mapWithConcurrency(entries, function(entry) {
-        return readEntry(entry, '');
-      }).then(function() {
-        return { items: items, files: files };
+      var dropped = entries.map(function(entry, index) {
+        return { entry: entry, index: index };
       });
+      return this._mapWithConcurrency(dropped, function(drop) {
+        return readEntry(drop.entry, '', drop.index);
+      }).then(function() {
+        return self._skipNestedDuplicates(items, files);
+      });
+    },
+
+    /**
+     * A Finder list view with an expanded folder drops one entry per selected line: the folder AND
+     * each selected item inside it, which is then read a second time at the top level. Browsers do
+     * not give the real path of a dropped entry, so a top-level item identical to an item inside
+     * another dropped folder is taken for that same item and skipped (see _dropSignature).
+     * Rebuilds files, and the fileIndex values pointing into it.
+     */
+    _skipNestedDuplicates: function(items, files) {
+      var self = this;
+      var tops = items.filter(function(item) { return item.relativePath.indexOf('/') === -1; });
+      if (tops.length < 2) {
+        return { items: items, files: files };
+      }
+      var topNames = {};
+      var byDrop = {};
+      tops.forEach(function(top) { topNames[top.name] = true; });
+      items.forEach(function(item) {
+        (byDrop[item.dropIndex] || (byDrop[item.dropIndex] = [])).push(item);
+      });
+
+      // Signature -> dropIndex of the folders containing such an item, for the names dropped at the top level
+      var nested = {};
+      items.forEach(function(item) {
+        if (item.relativePath.indexOf('/') !== -1 && topNames[item.name]) {
+          var signature = self._dropSignature(item, byDrop[item.dropIndex]);
+          (nested[signature] || (nested[signature] = {}))[item.dropIndex] = true;
+        }
+      });
+
+      var skipped = {};
+      tops.forEach(function(top) {
+        var owners = nested[self._dropSignature(top, byDrop[top.dropIndex])];
+        if (owners && Object.keys(owners).some(function(owner) { return owner !== String(top.dropIndex); })) {
+          skipped[top.dropIndex] = true;
+        }
+      });
+      if (Object.keys(skipped).length === 0) {
+        return { items: items, files: files };
+      }
+      console.info('[nuxeo-labs-folder-drop] Skipped, also inside a dropped folder:', tops.filter(function(top) {
+        return skipped[top.dropIndex];
+      }).map(function(top) { return top.name; }));
+
+      var keptFiles = [];
+      var keptItems = [];
+      items.forEach(function(item) {
+        if (skipped[item.dropIndex]) {
+          return;
+        }
+        if (!item.isFolder) {
+          keptFiles.push(files[item.fileIndex]);
+          item = Object.assign({}, item, { fileIndex: keptFiles.length - 1 });
+        }
+        keptItems.push(item);
+      });
+      return { items: keptItems, files: keptFiles };
+    },
+
+    /**
+     * What makes two dropped items "the same": same name, size, modification date and type for a
+     * file; same name and same content (relative paths, sizes, dates, types) for a folder.
+     * dropItems: the items read from the same dropped entry as item.
+     */
+    _dropSignature: function(item, dropItems) {
+      if (!item.isFolder) {
+        return JSON.stringify(['F', item.name, item.size, item.lastModified, item.mimeType]);
+      }
+      var prefix = item.relativePath + '/';
+      var content = dropItems.filter(function(other) {
+        return other.relativePath.indexOf(prefix) === 0;
+      }).map(function(other) {
+        var path = other.relativePath.substring(prefix.length);
+        return JSON.stringify(other.isFolder ? ['D', path]
+          : ['F', path, other.size, other.lastModified, other.mimeType]);
+      }).sort();
+      return JSON.stringify(['D', item.name, content]);
     },
 
     _readAllDirectoryEntries: function(reader) {
