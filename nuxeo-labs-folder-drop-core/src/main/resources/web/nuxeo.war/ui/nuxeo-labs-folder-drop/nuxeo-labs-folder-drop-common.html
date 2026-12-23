@@ -22,7 +22,8 @@ Contributors:
 <!--
   Shared behavior for nuxeo-labs-folder-drop and nuxeo-labs-folder-drop-s3.
   Contains all common properties, tree reading, UI helpers, doc creation logic.
-  Each concrete element must implement _uploadFiles() returning Promise<batchId>.
+  Each concrete element must implement _uploadFiles() returning Promise<batchId>, and set _batchId as soon
+  as the batch exists, so that a stop or a failure deletes it.
   Public API, used by nuxeo-labs-folder-drop-zone: openDialog() and dropEntries(entries).
 -->
 <script>
@@ -144,6 +145,12 @@ Contributors:
         value: false
       },
 
+      /** Label of the indeterminate progress bar (reading the drop, validation, types), '' when hidden */
+      _busyLabel: {
+        type: String,
+        computed: '_computeBusyLabel(_readingTree, _showValidatingProgress, _showResolvingProgress)'
+      },
+
       // --- Import / document creation phase ---
       _showImportProgress: {
         type: Boolean,
@@ -202,28 +209,13 @@ Contributors:
         value: true
       },
 
-      /** Max number of files allowed (from config) */
-      _maxFiles: {
-        type: Number,
-        value: 500
-      },
-
-      /** Max total size in bytes allowed (from config) */
-      _maxTotalSizeInBytes: {
-        type: Number,
-        value: 2147483648
-      },
-
-      /** Whether to filter hidden files (names starting with '.') */
-      _filterHiddenFiles: {
-        type: Boolean,
-        value: true
-      },
-
-      /** Compiled RegExp objects for MIME type deny patterns */
-      _denyPatterns: {
-        type: Array,
-        value: function() { return []; }
+      /**
+       * Drop limits and filters, read from the configuration by _validateConfig():
+       * {maxFiles, maxTotalSizeInBytes, filterHiddenFiles, denyPatterns (RegExp list)}
+       */
+      _config: {
+        type: Object,
+        value: null
       },
 
       // --- Stop / cancel ---
@@ -246,7 +238,7 @@ Contributors:
       /** Show the inline "Stopping after current item..." hint */
       _showStoppingHint: {
         type: Boolean,
-        value: false
+        computed: '_computeStoppingHint(_stopRequested, _uploading)'
       },
 
       /** Show the confirmation modal */
@@ -267,13 +259,21 @@ Contributors:
      * =================================================================== */
 
     _computeCloseLabel: function(_successMessage, _errorMessage, _hasTree) {
-      if (_successMessage || _errorMessage) {
-        return this.i18n('command.close');
+      return this.i18n(_hasTree && !_successMessage && !_errorMessage ? 'folderDrop.dialog.cancel' : 'command.close');
+    },
+
+    _computeBusyLabel: function(_readingTree, _showValidatingProgress, _showResolvingProgress) {
+      if (_readingTree) {
+        return this.i18n('folderDrop.progress.reading');
       }
-      if (_hasTree) {
-        return this.i18n('folderDrop.dialog.cancel');
+      if (_showValidatingProgress) {
+        return this.i18n('folderDrop.progress.validating');
       }
-      return this.i18n('command.close');
+      return _showResolvingProgress ? this.i18n('folderDrop.progress.resolving') : '';
+    },
+
+    _computeStoppingHint: function(_stopRequested, _uploading) {
+      return _stopRequested && _uploading;
     },
 
     _showDropZone: function(_uploading, _configValid, _editingProperties, _readingTree) {
@@ -288,23 +288,10 @@ Contributors:
       return isDuplicate ? 'font-style: italic;' : '';
     },
 
-    _duplicateLineId: function(line) {
-      // relativePath is unique within a drop, unlike name+depth+size.
-      var key = line.relativePath;
-      if (!this._duplicateLinesIds) {
-        this._duplicateLinesIds = {};
-      }
-
-      var id = this._duplicateLinesIds[key];
-      if (!id) {
-        // Must always start with a letter to be a valid querySelector.
-        // A local counter is enough (ids only need to be unique within this shadow root) and,
-        // unlike crypto.randomUUID(), it also works outside a secure context (plain HTTP).
-        this._duplicateIdSeq = (this._duplicateIdSeq || 0) + 1;
-        id = 'a-folder-drop-dup-' + this._duplicateIdSeq;
-        this._duplicateLinesIds[key] = id;
-      }
-      return id;
+    /** True for a top-level item (or tree line) whose title is already used in the target folder. */
+    _isDuplicate: function(item) {
+      return FolderDropUtils.isTopLevel(item.relativePath)
+        && !!(this._duplicateNames && this._duplicateNames[this._effectiveTitle(item)]);
     },
 
     _indent: function(depth) {
@@ -315,21 +302,17 @@ Contributors:
      * Dialog lifecycle
      * =================================================================== */
 
-    _openDialog: function() {
+    /**
+     * Opens the dialog on a fresh state. Used by the action button.
+     * Public API, used by nuxeo-labs-folder-drop-zone.
+     */
+    openDialog: function() {
       if (this._uploading) {
         return;
       }
       this._reset();
       this._validateConfig();
       this.$.dialog.open();
-    },
-
-    /**
-     * Opens the dialog on a fresh state, as the action button does.
-     * Public API, used by nuxeo-labs-folder-drop-zone.
-     */
-    openDialog: function() {
-      this._openDialog();
     },
 
     /**
@@ -343,7 +326,7 @@ Contributors:
       if (this._uploading) {
         return;
       }
-      this._openDialog();
+      this.openDialog();
       if (this._configValid) {
         this._processEntries(entries);
       }
@@ -395,7 +378,6 @@ Contributors:
         return;
       }
       this._stopRequested = true;
-      this._showStoppingHint = true;
       this._showStopConfirm = true;
     },
 
@@ -427,12 +409,16 @@ Contributors:
 
     /** Confirm modal: user chose to resume. */
     _onConfirmStopResume: function() {
+      this._clearStop();
+    },
+
+    /** Forgets the stop request, if any: closes the confirm modal and resumes the step waiting for it. */
+    _clearStop: function() {
+      var resolve = this._stopResolve;
       this._showStopConfirm = false;
-      this._showStoppingHint = false;
+      this._rollingBack = false;
       this._stopRequested = false;
       this._stopDecision = null;
-      this._stopShouldRollback = false;
-      var resolve = this._stopResolve;
       this._stopResolve = null;
       this._stopReject = null;
       if (resolve) {
@@ -465,10 +451,9 @@ Contributors:
      */
     _confirmStop: function(decision) {
       this._stopDecision = decision;
-      this._stopShouldRollback = decision === 'rollback';
       if (decision === 'rollback') {
-        // Keep the modal open, switched to an indeterminate "deleting..." state.
-        // _rollingBack is cleared by _rollbackImport() when the server call completes.
+        // Keep the modal open, switched to an indeterminate "deleting..." state, until
+        // _finishStopAndClose() closes it once the server call completes.
         this._rollingBack = true;
       } else {
         this._showStopConfirm = false;
@@ -490,25 +475,15 @@ Contributors:
      * to the user, since the user already chose to stop).
      */
     _rollbackImport: function() {
-      var self = this;
-      var ids = (this._topLevelCreatedIds || []).filter(Boolean);
+      var ids = this._topLevelCreatedIds.filter(Boolean);
       if (ids.length === 0) {
-        self._rollingBack = false;
-        self._showStopConfirm = false;
         return Promise.resolve();
       }
-      var op = this.$.rollbackImportOp;
-      op.params = {
+      return this._callOperation('FolderDrop.RollbackImport', {
         parentId: this.document.uid,
         ids: ids.join(',')
-      };
-      op.input = undefined;
-      self._rollingBack = true;
-      return op.execute().catch(function(err) {
+      }).catch(function(err) {
         console.warn('[nuxeo-labs-folder-drop] Rollback failed:', err);
-      }).then(function() {
-        self._rollingBack = false;
-        self._showStopConfirm = false;
       });
     },
 
@@ -522,24 +497,21 @@ Contributors:
 
     /** Body text for the confirmation modal. */
     _stopConfirmBody: function(_createdCount) {
-      var n = this._createdCount || 0;
-      if (n > 0) {
-        return this.i18n('folderDrop.dialog.confirmStop.bodyImport', n.toString());
-      }
-      return this.i18n('folderDrop.dialog.confirmStop.bodyUpload');
+      return _createdCount > 0
+        ? this.i18n('folderDrop.dialog.confirmStop.bodyImport', _createdCount.toString())
+        : this.i18n('folderDrop.dialog.confirmStop.bodyUpload');
     },
 
     /** Whether to show the "delete what was created" button (only if anything was created). */
     _canRollback: function(_createdCount) {
-      return (this._createdCount || 0) > 0;
+      return _createdCount > 0;
     },
 
     /** Label for the "stop and keep" button: differs depending on whether any document was created. */
     _stopKeepLabel: function(_createdCount) {
-      if ((this._createdCount || 0) > 0) {
-        return this.i18n('folderDrop.dialog.confirmStop.stopKeep');
-      }
-      return this.i18n('folderDrop.dialog.confirmStop.cancelUpload');
+      return this.i18n(_createdCount > 0
+        ? 'folderDrop.dialog.confirmStop.stopKeep'
+        : 'folderDrop.dialog.confirmStop.cancelUpload');
     },
 
     _reset: function() {
@@ -556,16 +528,10 @@ Contributors:
       this._warningHint = '';
       this._successMessage = '';
       this._duplicateNames = {};
-      this._duplicateLinesIds = {};
-      this._duplicateIdSeq = 0;
       this._readingTree = false;
       // A tree still being read belongs to the previous dialog: its result must be ignored.
       this._dropSeq = (this._dropSeq || 0) + 1;
       this._configValid = true;
-      this._maxFiles = 500;
-      this._maxTotalSizeInBytes = 2147483648;
-      this._filterHiddenFiles = true;
-      this._denyPatterns = [];
       this._resetRunState();
       // "Set properties" state (FolderDropPropertiesBehavior)
       this._resetProperties();
@@ -600,94 +566,76 @@ Contributors:
       this._droppedFolderCount = 0;
       this._droppedFileCount = 0;
       this._topLevelCreatedIds = [];
-      this._stopRequested = false;
-      this._stopDecision = null;
-      this._showStoppingHint = false;
-      this._showStopConfirm = false;
-      this._stopShouldRollback = false;
-      this._rollingBack = false;
-      this._stopResolve = null;
-      this._stopReject = null;
+      this._clearStop();
     },
 
     /* ===================================================================
      * Configuration validation
      * =================================================================== */
 
+    /** Reads the drop limits and filters into _config. An invalid value disables the drop, with an error. */
     _validateConfig: function() {
-      var config = Nuxeo.UI && Nuxeo.UI.config;
-      var rawMaxFiles = config && config.get ? config.get('folderDrop.maxFiles', '500') : '500';
-      var rawMaxSize = config && config.get ? config.get('folderDrop.maxTotalSizeInBytes', '2147483648') : '2147483648';
+      var maxFiles = parseInt(FolderDropUtils.config('folderDrop.maxFiles', '500'), 10);
+      var maxTotalSizeInBytes = parseInt(FolderDropUtils.config('folderDrop.maxTotalSizeInBytes', '2147483648'), 10);
+      // NaN > 0 is false: a value that is not a number is invalid too.
+      var valid = maxFiles > 0 && maxTotalSizeInBytes > 0;
 
-      var maxFiles = parseInt(rawMaxFiles, 10);
-      var maxSize = parseInt(rawMaxSize, 10);
+      var denyPatterns = [];
+      var rawDenyPatterns = FolderDropUtils.config('folderDrop.mimeTypeDenyPatterns', '');
+      if (valid && rawDenyPatterns) {
+        valid = rawDenyPatterns.split(',').every(function(part) {
+          var pattern = part.trim();
+          if (!pattern) {
+            return true;
+          }
+          try {
+            denyPatterns.push(new RegExp('^' + pattern + '$'));
+            return true;
+          } catch (e) {
+            console.error('[nuxeo-labs-folder-drop] Invalid MIME type deny pattern: ' + pattern, e);
+            return false;
+          }
+        });
+      }
 
-      if (isNaN(maxFiles) || maxFiles <= 0 || isNaN(maxSize) || maxSize <= 0) {
-        this._configValid = false;
+      this._configValid = valid;
+      if (!valid) {
+        this._config = null;
         this._errorMessage = this.i18n('folderDrop.error.invalidConfig');
         return;
       }
-
-      this._maxFiles = maxFiles;
-      this._maxTotalSizeInBytes = maxSize;
-
-      // Filter hidden files config
-      var rawFilterHidden = config && config.get ? config.get('folderDrop.filterHiddenFiles', 'true') : 'true';
-      this._filterHiddenFiles = rawFilterHidden !== 'false';
-
-      // MIME type deny patterns
-      var rawDenyPatterns = config && config.get ? config.get('folderDrop.mimeTypeDenyPatterns', '') : '';
-      this._denyPatterns = [];
-      if (rawDenyPatterns) {
-        var parts = rawDenyPatterns.split(',');
-        for (var i = 0; i < parts.length; i++) {
-          var trimmed = parts[i].trim();
-          if (trimmed) {
-            try {
-              this._denyPatterns.push(new RegExp('^' + trimmed + '$'));
-            } catch (e) {
-              console.error('[nuxeo-labs-folder-drop] Invalid MIME type deny pattern: ' + trimmed, e);
-              this._configValid = false;
-              this._errorMessage = this.i18n('folderDrop.error.invalidConfig');
-              return;
-            }
-          }
-        }
-      }
-
-      this._configValid = true;
+      this._config = {
+        maxFiles: maxFiles,
+        maxTotalSizeInBytes: maxTotalSizeInBytes,
+        filterHiddenFiles: FolderDropUtils.config('folderDrop.filterHiddenFiles', 'true') !== 'false',
+        denyPatterns: denyPatterns
+      };
     },
 
     /* ===================================================================
      * Drag & drop handlers
      * =================================================================== */
 
-    _onDragOver: function(e) {
+    /** Keeps the browser from opening the dragged file, and highlights the drop zone or not. */
+    _setDragOver: function(e, on) {
       e.preventDefault();
       e.stopPropagation();
       var dropZone = this.shadowRoot.querySelector('#dropZone');
       if (dropZone) {
-        dropZone.classList.add('dragover');
+        dropZone.classList.toggle('dragover', on);
       }
+    },
+
+    _onDragOver: function(e) {
+      this._setDragOver(e, true);
     },
 
     _onDragLeave: function(e) {
-      e.preventDefault();
-      e.stopPropagation();
-      var dropZone = this.shadowRoot.querySelector('#dropZone');
-      if (dropZone) {
-        dropZone.classList.remove('dragover');
-      }
+      this._setDragOver(e, false);
     },
 
     _onDrop: function(e) {
-      e.preventDefault();
-      e.stopPropagation();
-      var dropZone = this.shadowRoot.querySelector('#dropZone');
-      if (dropZone) {
-        dropZone.classList.remove('dragover');
-      }
-
+      this._setDragOver(e, false);
       // Read the entries now: the browser empties dataTransfer once the drop handler returns.
       this._processEntries(FolderDropUtils.entriesOf(e.dataTransfer));
     },
@@ -747,29 +695,28 @@ Contributors:
         self._canUpload = false;
         self._hasTree = false;
         self._duplicateNames = {};
-        self._duplicateLinesIds = {};
         // The "Set properties" settings belong to the previous tree.
         self._resetProperties(true);
         self._items = result.items;
         self._fileObjects = result.files;
 
         // Check limits
+        var config = self._config;
         var fileCount = result.files.length;
-        var totalSize = 0;
-        result.files.forEach(function(f) { totalSize += f.size; });
+        var totalSize = result.files.reduce(function(sum, f) { return sum + f.size; }, 0);
 
-        if (fileCount > self._maxFiles) {
+        if (fileCount > config.maxFiles) {
           self._buildTreePreview();
           self._hasTree = true;
           self._errorMessage = self.i18n('folderDrop.error.tooManyFiles',
-            fileCount.toString(), self._maxFiles.toString());
+            fileCount.toString(), config.maxFiles.toString());
           return;
         }
-        if (totalSize > self._maxTotalSizeInBytes) {
+        if (totalSize > config.maxTotalSizeInBytes) {
           self._buildTreePreview();
           self._hasTree = true;
           self._errorMessage = self.i18n('folderDrop.error.totalSizeTooLarge',
-            self.formatSize(totalSize), self.formatSize(self._maxTotalSizeInBytes));
+            self.formatSize(totalSize), self.formatSize(config.maxTotalSizeInBytes));
           return;
         }
 
@@ -822,10 +769,10 @@ Contributors:
       // Lets the "Set properties" editor detect a title change since this check.
       this._duplicateTitlesKey = this._topLevelTitlesKey();
 
-      // Collect the titles of top-level items (relativePath has no '/')
+      // Collect the titles of top-level items
       var topLevelNames = [];
       this._items.forEach(function(item) {
-        if (item.relativePath.indexOf('/') === -1) {
+        if (FolderDropUtils.isTopLevel(item.relativePath)) {
           topLevelNames.push(self._effectiveTitle(item));
         }
       });
@@ -925,11 +872,12 @@ Contributors:
       var items = [];
       var files = [];
       var self = this;
+      var config = this._config;
 
       function readEntry(entry, parentPath, dropIndex) {
         return new Promise(function(resolve, reject) {
           // Skip hidden files/folders (names starting with '.') if configured
-          if (self._filterHiddenFiles && entry.name.charAt(0) === '.') {
+          if (config.filterHiddenFiles && entry.name.charAt(0) === '.') {
             resolve();
             return;
           }
@@ -943,15 +891,10 @@ Contributors:
           if (entry.isFile) {
             entry.file(function(file) {
               var fileMimeType = file.type || 'application/octet-stream';
-              // Check MIME type deny patterns
-              if (self._denyPatterns.length > 0) {
-                for (var p = 0; p < self._denyPatterns.length; p++) {
-                  if (self._denyPatterns[p].test(fileMimeType)) {
-                    // Skip denied file
-                    resolve();
-                    return;
-                  }
-                }
+              // Skip a file whose MIME type is denied
+              if (config.denyPatterns.some(function(pattern) { return pattern.test(fileMimeType); })) {
+                resolve();
+                return;
               }
               var fileIndex = files.length;
               files.push(file);
@@ -1008,7 +951,7 @@ Contributors:
      */
     _skipNestedDuplicates: function(items, files) {
       var self = this;
-      var tops = items.filter(function(item) { return item.relativePath.indexOf('/') === -1; });
+      var tops = items.filter(function(item) { return FolderDropUtils.isTopLevel(item.relativePath); });
       if (tops.length < 2) {
         return { items: items, files: files };
       }
@@ -1022,7 +965,7 @@ Contributors:
       // Signature -> dropIndex of the folders containing such an item, for the names dropped at the top level
       var nested = {};
       items.forEach(function(item) {
-        if (item.relativePath.indexOf('/') !== -1 && topNames[item.name]) {
+        if (!FolderDropUtils.isTopLevel(item.relativePath) && topNames[item.name]) {
           var signature = self._dropSignature(item, byDrop[item.dropIndex]);
           (nested[signature] || (nested[signature] = {}))[item.dropIndex] = true;
         }
@@ -1101,10 +1044,10 @@ Contributors:
      * =================================================================== */
 
     _buildTreePreview: function() {
+      var self = this;
       var folders = 0;
       var fileCount = 0;
       var totalSize = 0;
-      var allNodes = [];
 
       // Sort items by relativePath for display
       var sorted = this._items.slice().sort(function(a, b) {
@@ -1114,46 +1057,27 @@ Contributors:
       // First pass: figure out which folders have at least one child (any depth)
       var folderHasChildren = {};
       sorted.forEach(function(item) {
-        if (item.relativePath.indexOf('/') === -1) {
-          return;
-        }
-        var parts = item.relativePath.split('/');
-        // Every ancestor folder path has this item as a descendant
-        for (var i = 1; i < parts.length; i++) {
-          var ancestor = parts.slice(0, i).join('/');
+        FolderDropUtils.ancestors(item.relativePath).forEach(function(ancestor) {
           folderHasChildren[ancestor] = true;
-        }
+        });
       });
 
-      var self = this;
-      var duplicateNames = this._duplicateNames || {};
-      sorted.forEach(function(item) {
-        var depth = item.relativePath.split('/').length - 1;
-        var isDuplicate = depth === 0 && !!duplicateNames[item.name];
+      var allNodes = sorted.map(function(item) {
         if (item.isFolder) {
-          allNodes.push({
-            name: item.name,
-            relativePath: item.relativePath,
-            isFolder: true,
-            hasChildren: !!folderHasChildren[item.relativePath],
-            isDuplicate: isDuplicate,
-            depth: depth,
-            sizeLabel: ''
-          });
           folders++;
         } else {
-          allNodes.push({
-            name: item.name,
-            relativePath: item.relativePath,
-            isFolder: false,
-            hasChildren: false,
-            isDuplicate: isDuplicate,
-            depth: depth,
-            sizeLabel: '(' + self.formatSize(item.size) + ')'
-          });
           fileCount++;
           totalSize += item.size || 0;
         }
+        return {
+          name: item.name,
+          relativePath: item.relativePath,
+          isFolder: item.isFolder,
+          hasChildren: item.isFolder && !!folderHasChildren[item.relativePath],
+          isDuplicate: self._isDuplicate(item),
+          depth: item.relativePath.split('/').length - 1,
+          sizeLabel: item.isFolder ? '' : '(' + self.formatSize(item.size) + ')'
+        };
       });
 
       // Reset collapse state on a fresh build
@@ -1172,34 +1096,14 @@ Contributors:
       if (!allNodes || !allNodes.length) {
         return [];
       }
-      var hasCollapsed = false;
-      for (var k in collapsedPaths) {
-        if (collapsedPaths.hasOwnProperty(k)) { hasCollapsed = true; break; }
-      }
-      if (!hasCollapsed) {
+      if (Object.keys(collapsedPaths || {}).length === 0) {
         return allNodes.slice();
       }
-      var visible = [];
-      allNodes.forEach(function(node) {
-        if (node.relativePath.indexOf('/') === -1) {
-          visible.push(node);
-          return;
-        }
-        var parts = node.relativePath.split('/');
-        var hidden = false;
-        // Check every ancestor path (exclude the node itself: parts.length - 1)
-        for (var i = 1; i < parts.length; i++) {
-          var ancestor = parts.slice(0, i).join('/');
-          if (collapsedPaths[ancestor]) {
-            hidden = true;
-            break;
-          }
-        }
-        if (!hidden) {
-          visible.push(node);
-        }
+      return allNodes.filter(function(node) {
+        return !FolderDropUtils.ancestors(node.relativePath).some(function(ancestor) {
+          return collapsedPaths[ancestor];
+        });
       });
-      return visible;
     },
 
     /**
@@ -1286,19 +1190,8 @@ Contributors:
       this._uploading = true;
 
       var self = this;
-
-      // Compute dropped counts from _items
-      var droppedFolderCount = 0;
-      var droppedFileCount = 0;
-      this._items.forEach(function(item) {
-        if (item.isFolder) {
-          droppedFolderCount++;
-        } else {
-          droppedFileCount++;
-        }
-      });
-      this._droppedFolderCount = droppedFolderCount;
-      this._droppedFileCount = droppedFileCount;
+      this._droppedFileCount = this._fileObjects.length;
+      this._droppedFolderCount = this._items.length - this._droppedFileCount;
 
       // Step 0: the validation chain, if any, accepts or rejects the import before anything is uploaded
       this._showValidatingProgress = true;
@@ -1327,6 +1220,7 @@ Contributors:
      */
     _resolveBeforeUpload: function() {
       var self = this;
+      this._showResolvingProgress = true;
       this._resolveTypes().then(function(result) {
         self._showResolvingProgress = false;
         if (result.hadCallback) {
@@ -1343,34 +1237,14 @@ Contributors:
     },
 
     /**
-     * Sends the tree to FolderDrop.ValidateTree: every item, with its effective title, and its type
-     * when it is already known (chosen by the user for a file, resolved by the editor for a folder).
-     * Resolves to {rejected, message}. Accepted right away by the server when no chain is configured.
+     * Sends the tree to FolderDrop.ValidateTree, with the effective titles. Resolves to {rejected, message}.
+     * Accepted right away by the server when no chain is configured.
      */
     _validateTree: function() {
-      var self = this;
-      var tree = this._items.map(function(item) {
-        var obj = {
-          name: item.name,
-          relativePath: item.relativePath,
-          isFolder: item.isFolder,
-          mimeType: item.mimeType || '',
-          size: item.size || 0,
-          title: self._effectiveTitle(item)
-        };
-        var docType = self._presetDocType(item);
-        if (docType) {
-          obj.docType = docType;
-        }
-        return obj;
-      });
-      var op = this.$.validateTreeOp;
-      op.params = {
+      return this._callOperation('FolderDrop.ValidateTree', {
         parentId: this.document.uid,
-        treeJson: JSON.stringify(tree)
-      };
-      op.input = undefined;
-      return op.execute().then(this._readOperationJson);
+        treeJson: this._treeJson(this._items, true)
+      });
     },
 
     /**
@@ -1391,28 +1265,26 @@ Contributors:
     /** The import itself, once validated and its types resolved: upload, then folder and file creation. */
     _uploadAndImport: function(resolvedItems) {
       var self = this;
+      var items;
 
       // Step 2: Upload all files to a batch
       this._uploadFiles().then(function(batchId) {
         self._batchId = batchId;
         self._showUploadProgress = false;
         self._uploadDone = true;
+        items = self._withBatchFileIndexes(resolvedItems);
 
         // Step 3: Create folders
-        return self._createFolders(self._withBatchFileIndexes(resolvedItems), batchId);
-      }).then(function(result) {
+        return self._createFolders(items);
+      }).then(function(pathToId) {
         // Step 4: Import files
-        return self._importFiles(result.resolvedItems, result.batchId, result.pathToId);
+        return self._importFiles(items, pathToId);
       }).then(function() {
         self._showImportProgress = false;
         self._uploading = false;
         // The last item may have completed while the confirm modal was still open: make sure
         // no stop leftover stays on screen.
-        self._showStopConfirm = false;
-        self._showStoppingHint = false;
-        self._rollingBack = false;
-        self._stopRequested = false;
-        self._stopDecision = null;
+        self._clearStop();
         self._successMessage = self.i18n('folderDrop.success');
         // Notify success (best-effort)
         self._notifyDone('success', null, null);
@@ -1427,17 +1299,15 @@ Contributors:
         self._showResolvingProgress = false;
         self._showImportProgress = false;
         self._uploading = false;
-        self._showStoppingHint = false;
 
         if (isStop) {
           // User-confirmed stop. Optionally roll back, then clean up the batch and notify.
-          var rollbackPromise = self._stopShouldRollback ? self._rollbackImport() : Promise.resolve();
-          rollbackPromise.then(function() {
-            var rolledBack = self._stopShouldRollback;
+          var rolledBack = self._stopDecision === 'rollback';
+          (rolledBack ? self._rollbackImport() : Promise.resolve()).then(function() {
             if (rolledBack) {
               self._createdCount = 0;
             }
-            var keptCount = self._createdCount || 0;
+            var keptCount = self._createdCount;
             self._notifyDone('aborted', null, rolledBack ? 'rolled-back' : 'kept');
             self._cleanUpBatch();
             // Surface a brief toast then close everything (confirm modal + main dialog).
@@ -1471,40 +1341,10 @@ Contributors:
      */
     _resolveTypes: function() {
       var self = this;
-
-      var treeItems = this._items.map(function(item) {
-        var obj = {
-          name: item.name,
-          relativePath: item.relativePath,
-          isFolder: item.isFolder,
-          mimeType: item.mimeType || '',
-          size: item.size || 0
-        };
-        // Type chosen in the "Set properties" editor (or folder type already resolved): kept by the server
-        var preset = self._presetDocType(item);
-        if (preset) {
-          obj.docType = preset;
-        }
-        return obj;
-      });
-
-      // Show resolving spinner (indeterminate)
-      this._showResolvingProgress = true;
-
-      var op = this.$.resolveTypesOp;
-      op.params = {
+      return this._callOperation('FolderDrop.ResolveTypes', {
         parentPath: this.document.path,
-        treeJson: JSON.stringify(treeItems)
-      };
-      op.input = undefined;
-
-      return op.execute().then(function(response) {
-        if (response && typeof response.text === 'function') {
-          return response.text();
-        }
-        return typeof response === 'string' ? response : JSON.stringify(response);
-      }).then(function(text) {
-        var resolvedItems = JSON.parse(text);
+        treeJson: this._treeJson(this._items, false)
+      }).then(function(resolvedItems) {
         /*
           Whether the callback chain ran. Folders always get a docType (the server defaults them to
           "Folder"), so only files can tell the two modes apart -- except for a folder-only tree,
@@ -1567,172 +1407,137 @@ Contributors:
     },
 
     /**
-     * Creates folder documents top-down.
-     * Maintains a map of relativePath -> document UUID for use by _importFiles.
+     * Creates the folders top-down, a parent before its children. Resolves to the map relativePath -> uid
+     * of the created folders, '' being the drop target.
      */
-    _createFolders: function(resolvedItems, batchId) {
+    _createFolders: function(items) {
       var self = this;
-      var folders = resolvedItems.filter(function(item) { return item.isFolder; });
-      var files = resolvedItems.filter(function(item) { return !item.isFolder; });
-      var totalDocs = folders.length + files.length;
-
-      // Sort by depth (top-down)
-      folders.sort(function(a, b) {
+      var folders = items.filter(function(item) { return item.isFolder; }).sort(function(a, b) {
         return a.relativePath.split('/').length - b.relativePath.split('/').length;
       });
+      var pathToId = { '': this.document.uid };
 
       this._showImportProgress = true;
       this._importProgressValue = 0;
-      this._importProgressMax = totalDocs;
+      this._importProgressMax = items.length;
       this._importProgressLabel = this.i18n('folderDrop.progress.creatingDocs.count',
-        '0', totalDocs.toString());
+        '0', items.length.toString());
 
-      // Map relativePath -> UUID for parent lookups
-      var pathToId = {};
-      pathToId[''] = this.document.uid;
-      var created = 0;
-
-      // Create folders sequentially (parent must exist before child)
-      var chain = Promise.resolve();
-      folders.forEach(function(folder) {
-        chain = chain.then(function() {
-          return self._awaitResume();
-        }).then(function() {
-          self._currentItemPath = folder.relativePath;
-          self._currentItemInfo = folder.name;
-          var parentRelPath = self._getParentRelativePath(folder.relativePath);
-          var parentId = pathToId[parentRelPath];
-          var docType = folder.docType || 'Folder';
-          var name = folder.name;
-
-          return self.$.nx.request().then(function(request) {
-            return request.path('/id/' + parentId)
-              .post({
-                body: {
-                  'entity-type': 'document',
-                  type: docType,
-                  name: name,
-                  properties: {
-                    'dc:title': name
-                  }
-                }
-              });
-          }).then(function(response) {
-            pathToId[folder.relativePath] = response.uid;
-            // Track top-level created UUIDs for potential rollback.
-            if (folder.relativePath.indexOf('/') === -1) {
-              self._topLevelCreatedIds.push(response.uid);
-            }
-            created++;
-            self._createdCount = created;
-            self._importProgressValue = created;
-            self._importProgressLabel = self.i18n('folderDrop.progress.creatingDocs.count',
-              created.toString(), totalDocs.toString());
+      return this._runStoppable(folders, function(folder) {
+        self._currentItemPath = folder.relativePath;
+        self._currentItemInfo = folder.name;
+        var parentId = pathToId[FolderDropUtils.parentPath(folder.relativePath)];
+        return self._createDocument(parentId, folder.docType || 'Folder', folder.name, { 'dc:title': folder.name })
+          .then(function(doc) {
+            pathToId[folder.relativePath] = doc.uid;
+            self._onDocumentCreated(folder, doc);
           });
-        });
-      });
-
-      return chain.then(function() {
-        return { resolvedItems: resolvedItems, batchId: batchId, created: created, totalDocs: totalDocs, pathToId: pathToId };
+      }).then(function() {
+        return pathToId;
       });
     },
 
     /**
-     * Imports files. If docType is null, uses FileManager.Import.
-     * Otherwise creates explicitly with the given type.
+     * Imports the files sequentially: with FileManager.Import when they have no docType, otherwise
+     * created with it, and with the properties set in the editor if any.
      */
-    _importFiles: function(resolvedItems, batchId, pathToId) {
+    _importFiles: function(items, pathToId) {
       var self = this;
-      // Belt and braces: files whose upload failed are already removed by _withBatchFileIndexes.
-      var files = resolvedItems.filter(function(item) { return !item.isFolder && !item.uploadFailed; });
-      var folders = resolvedItems.filter(function(item) { return item.isFolder; });
-      var totalDocs = folders.length + files.length;
-
+      var batchId = this._batchId;
+      var files = items.filter(function(item) { return !item.isFolder; });
       if (files.length === 0 || !batchId) {
         return Promise.resolve();
       }
+      var headers = { 'X-Batch-No-Drop': 'true' };
 
-      var created = folders.length; // folders already done
+      return this._runStoppable(files, function(file) {
+        self._currentItemPath = file.relativePath;
+        self._currentItemInfo = file.name + ' (' + self.formatSize(file.size) + ')';
+        var parentId = pathToId[FolderDropUtils.parentPath(file.relativePath)];
+        var fileIdx = file.batchFileIndex;
 
-      // Import files sequentially
-      var chain = Promise.resolve();
-      files.forEach(function(file) {
-        chain = chain.then(function() {
-          return self._awaitResume();
-        }).then(function() {
-          self._currentItemPath = file.relativePath;
-          self._currentItemInfo = file.name + ' (' + self.formatSize(file.size) + ')';
-          var parentRelPath = self._getParentRelativePath(file.relativePath);
-          var parentId = pathToId[parentRelPath];
-          var fileIdx = file.batchFileIndex;
-          var isTopLevel = file.relativePath.indexOf('/') === -1;
+        /*
+          Never fall back to a default index. A missing batchFileIndex means the blob was
+          not uploaded (or the index was not mapped back), and defaulting to 0 would
+          silently create this document with another file's content. Fail loudly instead.
+        */
+        if (fileIdx === undefined || fileIdx === null || fileIdx === '') {
+          throw new Error('No batch file index for "' + file.relativePath +
+            '": refusing to import it, as this would attach another file\'s content.');
+        }
 
-          /*
-            Never fall back to a default index. A missing batchFileIndex means the blob was
-            not uploaded (or the index was not mapped back), and defaulting to 0 would
-            silently create this document with another file's content. Fail loudly instead.
-          */
-          if (fileIdx === undefined || fileIdx === null || fileIdx === '') {
-            throw new Error('No batch file index for "' + file.relativePath +
-              '": refusing to import it, as this would attach another file\'s content.');
-          }
-
-          var promise;
-          if (file.docType) {
-            // Explicit creation with specified doc type, and the properties set in the editor if any
-            var properties = self._customPropertiesFor(file, file.docType) || { 'dc:title': file.name };
-            properties['file:content'] = {
-              'upload-batch': batchId,
-              'upload-fileId': String(fileIdx)
-            };
-            promise = self.$.nx.request().then(function(request) {
-              return request.path('/id/' + parentId)
-                .post({
-                  body: {
-                    'entity-type': 'document',
-                    type: file.docType,
-                    name: file.name,
-                    properties: properties
-                  },
-                  headers: {
-                    'X-Batch-No-Drop': 'true'
+        var created;
+        if (file.docType) {
+          // Explicit creation with specified doc type, and the properties set in the editor if any
+          var properties = self._customPropertiesFor(file, file.docType) || { 'dc:title': file.name };
+          properties['file:content'] = {
+            'upload-batch': batchId,
+            'upload-fileId': String(fileIdx)
+          };
+          created = self._createDocument(parentId, file.docType, file.name, properties, headers);
+        } else {
+          // Use FileManager.Import (default)
+          created = self.$.nx.request().then(function(request) {
+            return request.path('/upload/' + batchId + '/' + fileIdx + '/execute/FileManager.Import')
+              .post({
+                body: {
+                  context: {
+                    currentDocument: parentId
                   }
-                });
-            });
-          } else {
-            // Use FileManager.Import (default)
-            promise = self.$.nx.request().then(function(request) {
-              return request.path('/upload/' + batchId + '/' + fileIdx + '/execute/FileManager.Import')
-                .post({
-                  body: {
-                    context: {
-                      currentDocument: parentId
-                    }
-                  },
-                  headers: {
-                    'X-Batch-No-Drop': 'true'
-                  }
-                });
-            });
-          }
-
-          return promise.then(function(response) {
-            // Track top-level created file UUIDs for potential rollback.
-            // FileManager.Import returns the created document; explicit creation
-            // returns the document model directly. Both expose `uid`.
-            if (isTopLevel && response && response.uid) {
-              self._topLevelCreatedIds.push(response.uid);
-            }
-            created++;
-            self._createdCount = created;
-            self._importProgressValue = created;
-            self._importProgressLabel = self.i18n('folderDrop.progress.creatingDocs.count',
-              created.toString(), totalDocs.toString());
+                },
+                headers: headers
+              });
           });
+        }
+        // FileManager.Import and the explicit creation both return the created document.
+        return created.then(function(doc) {
+          self._onDocumentCreated(file, doc);
         });
       });
+    },
 
-      return chain;
+    /** Creates a document in parentId through the REST API. Resolves to the created document. */
+    _createDocument: function(parentId, type, name, properties, headers) {
+      return this.$.nx.request().then(function(request) {
+        return request.path('/id/' + parentId).post({
+          body: {
+            'entity-type': 'document',
+            type: type,
+            name: name,
+            properties: properties
+          },
+          headers: headers
+        });
+      });
+    },
+
+    /**
+     * Counts a created document in the progress. Keeps its uid when it is top-level, for a rollback:
+     * Nuxeo deletes the children with their parent.
+     */
+    _onDocumentCreated: function(item, doc) {
+      if (FolderDropUtils.isTopLevel(item.relativePath) && doc && doc.uid) {
+        this._topLevelCreatedIds.push(doc.uid);
+      }
+      this._createdCount++;
+      this._importProgressValue = this._createdCount;
+      this._importProgressLabel = this.i18n('folderDrop.progress.creatingDocs.count',
+        this._createdCount.toString(), this._importProgressMax.toString());
+    },
+
+    /**
+     * Runs step(item, index) on every item, one after the other, each after _awaitResume(): a Stop
+     * pauses the run, or aborts it, between two items.
+     */
+    _runStoppable: function(items, step) {
+      var self = this;
+      return items.reduce(function(chain, item, index) {
+        return chain.then(function() {
+          return self._awaitResume();
+        }).then(function() {
+          return step(item, index);
+        });
+      }, Promise.resolve());
     },
 
     /* ===================================================================
@@ -1792,8 +1597,7 @@ Contributors:
      * Fires the folderDropImportDone event via the FolderDrop.NotifyDone operation.
      */
     _notifyDone: function(status, failedItem, failedMessage) {
-      var op = this.$.notifyDoneOp;
-      op.params = {
+      var params = {
         parentId: this.document.uid,
         status: status,
         droppedFolderCount: this._droppedFolderCount || 0,
@@ -1801,29 +1605,21 @@ Contributors:
         createdCount: this._createdCount || 0
       };
       if (failedItem) {
-        op.params.failedItem = failedItem;
+        params.failedItem = failedItem;
       }
       if (failedMessage) {
-        op.params.failedMessage = failedMessage;
+        params.failedMessage = failedMessage;
       }
-      op.input = undefined;
-      op.execute().catch(function(err) {
+      this._callOperation('FolderDrop.NotifyDone', params).catch(function(err) {
         console.warn('[nuxeo-labs-folder-drop] Failed to send import done notification:', err);
       });
     },
 
-    /**
-     * Deletes the batch created by this run, if any.
-     * Uses _s3BatchId as a fallback: when the S3 batch is hard-cancelled the upload promise
-     * rejects, so _batchId was never assigned, but the batch does exist server-side.
-     */
+    /** Deletes the batch of this run, if any: after the import, a stop or a failure. */
     _cleanUpBatch: function() {
-      var batchId = this._batchId || this._s3BatchId;
-      if (batchId) {
-        this._deleteBatch(batchId);
-      this._batchId = null;
-      this._s3BatchId = null;
-        this._s3BatchId = null;
+      if (this._batchId) {
+        this._deleteBatch(this._batchId);
+        this._batchId = null;
       }
     },
 
@@ -1838,15 +1634,44 @@ Contributors:
       });
     },
 
+    /** Runs an operation, with no input. Resolves to its result: the parsed JSON for a JSON blob. */
+    _callOperation: function(id, params) {
+      return this.$.nx.operation(id).then(function(operation) {
+        return operation.params(params).execute();
+      });
+    },
+
     /**
-     * Given a relativePath like "folder1/subfolder/file.txt",
-     * returns the parent's relativePath, e.g., "folder1/subfolder".
-     * Returns '' for top-level items.
+     * The items, as JSON, for the treeJson parameter of the FolderDrop operations. An item whose type is
+     * already known (chosen by the user for a file, resolved by the editor for a folder) is sent with
+     * it: the server keeps it. withTitle adds the title each item will get, for the validation chain.
      */
-    _getParentRelativePath: function(relativePath) {
-      var parts = relativePath.split('/');
-      parts.pop();
-      return parts.join('/');
+    _treeJson: function(items, withTitle) {
+      var self = this;
+      return JSON.stringify(items.map(function(item) {
+        var json = {
+          name: item.name,
+          relativePath: item.relativePath,
+          isFolder: item.isFolder,
+          mimeType: item.mimeType || '',
+          size: item.size || 0
+        };
+        if (withTitle) {
+          json.title = self._effectiveTitle(item);
+        }
+        var docType = self._presetDocType(item);
+        if (docType) {
+          json.docType = docType;
+        }
+        return json;
+      }));
+    },
+
+    /** The _items entry of the file at fileIndex in _fileObjects. */
+    _fileItem: function(fileIndex) {
+      return this._items.find(function(item) {
+        return !item.isFolder && item.fileIndex === fileIndex;
+      });
     }
   };
 </script>

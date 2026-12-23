@@ -27,15 +27,10 @@ Contributors:
     </style>
 
     <nuxeo-connection id="nx"></nuxeo-connection>
-    <nuxeo-operation id="resolveTypesOp" op="FolderDrop.ResolveTypes"></nuxeo-operation>
-    <nuxeo-operation id="notifyDoneOp" op="FolderDrop.NotifyDone"></nuxeo-operation>
-    <nuxeo-operation id="rollbackImportOp" op="FolderDrop.RollbackImport"></nuxeo-operation>
-    <nuxeo-operation id="getSubtypesOp" op="FolderDrop.GetSubtypes"></nuxeo-operation>
-    <nuxeo-operation id="validateTreeOp" op="FolderDrop.ValidateTree"></nuxeo-operation>
 
     <!-- The action button -->
     <template is="dom-if" if="[[display]]">
-      <div class="action" on-click="_openDialog">
+      <div class="action" on-click="openDialog">
         <paper-icon-button id="dropFolderBtn" icon="icons:folder" noink></paper-icon-button>
         <span class="label" hidden$="[[!showLabel]]">[[i18n('folderDrop.action.tooltip')]]</span>
         <nuxeo-tooltip for="dropFolderBtn">[[i18n('folderDrop.action.tooltip')]]</nuxeo-tooltip>
@@ -54,14 +49,6 @@ Contributors:
              on-drop="_onDrop">
           <iron-icon icon="icons:cloud-upload"></iron-icon>
           <div class="drop-label">[[i18n('folderDrop.dialog.dropLabel')]]</div>
-        </div>
-      </template>
-
-      <!-- Reading the dropped folders (and checking duplicates), before the tree preview -->
-      <template is="dom-if" if="[[_readingTree]]">
-        <div class="progress-section">
-          <div class="progress-label">[[i18n('folderDrop.progress.reading')]]</div>
-          <paper-progress indeterminate></paper-progress>
         </div>
       </template>
 
@@ -87,8 +74,7 @@ Contributors:
                 </template>
                 <iron-icon icon$="[[_lineIcon(line.isFolder)]]"></iron-icon>
                 <template is="dom-if" if="[[line.isDuplicate]]">
-                  <span id="[[_duplicateLineId(line)]]">⚠️</span>
-                  <nuxeo-tooltip for="[[_duplicateLineId(line)]]">[[i18n('folderDrop.warning.oneDuplicate')]]</nuxeo-tooltip>
+                  <span>⚠️<nuxeo-tooltip>[[i18n('folderDrop.warning.oneDuplicate')]]</nuxeo-tooltip></span>
                 </template>
                 <span class="tree-line-name" style="[[_lineNameStyle(line.isDuplicate)]]">[[line.name]]</span>
                 <template is="dom-if" if="[[!line.isFolder]]">
@@ -140,18 +126,10 @@ Contributors:
         <hr>
       </template>
 
-      <!-- Phase: Validation chain, before anything is uploaded -->
-      <template is="dom-if" if="[[_showValidatingProgress]]">
+      <!-- Phases without a known duration: reading the drop, validation chain, types (before the upload) -->
+      <template is="dom-if" if="[[_busyLabel]]">
         <div class="progress-section">
-          <div class="progress-label">[[i18n('folderDrop.progress.validating')]]</div>
-          <paper-progress indeterminate></paper-progress>
-        </div>
-      </template>
-
-      <!-- Phase: Resolving types, before anything is uploaded -->
-      <template is="dom-if" if="[[_showResolvingProgress]]">
-        <div class="progress-section">
-          <div class="progress-label">[[i18n('folderDrop.progress.resolving')]]</div>
+          <div class="progress-label">[[_busyLabel]]</div>
           <paper-progress indeterminate></paper-progress>
         </div>
       </template>
@@ -314,7 +292,6 @@ Contributors:
         this._currentFileName = '';
         this._currentFileSize = '';
         this._showFileIndeterminate = false;
-        this._uploader = null;
       },
 
       /**
@@ -335,43 +312,30 @@ Contributors:
         this._uploadProgressMax = totalFiles;
         this._uploadProgressLabel = this.i18n('folderDrop.progress.uploading.count', '0', totalFiles.toString());
 
+        var LARGE_FILE_THRESHOLD = 10 * 1024 * 1024; // 10 MB
         return this.$.nx.batchUpload().then(function(uploader) {
-          self._uploader = uploader;
-          var batchId = null;
+          return self._runStoppable(files, function(file, index) {
+            self._currentFileName = file.name;
+            self._currentFileSize = self.formatSize(file.size);
+            self._showFileIndeterminate = file.size > LARGE_FILE_THRESHOLD;
 
-          var chain = Promise.resolve();
-          var LARGE_FILE_THRESHOLD = 10 * 1024 * 1024; // 10 MB
-          files.forEach(function(file, index) {
-            chain = chain.then(function() {
-              return self._awaitResume();
-            }).then(function() {
-              self._currentFileName = file.name;
-              self._currentFileSize = self.formatSize(file.size);
-              self._showFileIndeterminate = file.size > LARGE_FILE_THRESHOLD;
-
-              var blob = new Nuxeo.Blob({ content: file });
-              return uploader.upload(blob).then(function(result) {
-                if (!batchId) {
-                  batchId = result.batch._batchId;
-                }
-                self._items.forEach(function(item) {
-                  if (!item.isFolder && item.fileIndex === index) {
-                    item.batchFileIndex = result.blob.fileIdx;
-                  }
-                });
-                self._uploadProgressValue = index + 1;
-                self._uploadProgressLabel = self.i18n('folderDrop.progress.uploading.count',
-                  (index + 1).toString(), totalFiles.toString());
-                self._currentFileName = '';
-                self._currentFileSize = '';
-                self._showFileIndeterminate = false;
-              });
+            return uploader.upload(new Nuxeo.Blob({ content: file })).then(function(result) {
+              // Known from the first file on: a stop or a failure then deletes the batch.
+              self._batchId = result.batch._batchId;
+              var item = self._fileItem(index);
+              if (item) {
+                item.batchFileIndex = result.blob.fileIdx;
+              }
+              self._uploadProgressValue = index + 1;
+              self._uploadProgressLabel = self.i18n('folderDrop.progress.uploading.count',
+                (index + 1).toString(), totalFiles.toString());
+              self._currentFileName = '';
+              self._currentFileSize = '';
+              self._showFileIndeterminate = false;
             });
           });
-
-          return chain.then(function() {
-            return batchId;
-          });
+        }).then(function() {
+          return self._batchId;
         });
       }
     });

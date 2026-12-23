@@ -22,14 +22,12 @@ Contributors:
 <link rel="import" href="nuxeo-labs-folder-drop-styles.html">
 
 <!--
-  S3 Direct Upload variant.
-  Uses Nuxeo.UploaderBehavior so the S3 upload provider is selected
-  automatically when S3 direct upload is configured on the server.
+  S3 Direct Upload variant: uses Nuxeo.UploaderBehavior, so the files go through the S3 upload
+  provider when S3 direct upload is configured on the server, in parallel, each with its progress.
 
-  By default this element is NOT displayed (display property is false).
-  To activate it, add the "display" attribute in the slot contribution:
-    <nuxeo-labs-folder-drop-s3 document="[[document]]" display></nuxeo-labs-folder-drop-s3>
-  and remove the "display" attribute from the default element.
+  Rendered instead of nuxeo-labs-folder-drop when FolderDropUtils.useS3Upload() says so, by the toolbar
+  button wrapper (nuxeo-labs-folder-drop-button) and by the inline drop zone: see the
+  org.nuxeo.web.ui.folderDrop.uploadProvider property.
 -->
 <dom-module id="nuxeo-labs-folder-drop-s3">
   <template>
@@ -79,15 +77,10 @@ Contributors:
     </style>
 
     <nuxeo-connection id="nx"></nuxeo-connection>
-    <nuxeo-operation id="resolveTypesOp" op="FolderDrop.ResolveTypes"></nuxeo-operation>
-    <nuxeo-operation id="notifyDoneOp" op="FolderDrop.NotifyDone"></nuxeo-operation>
-    <nuxeo-operation id="rollbackImportOp" op="FolderDrop.RollbackImport"></nuxeo-operation>
-    <nuxeo-operation id="getSubtypesOp" op="FolderDrop.GetSubtypes"></nuxeo-operation>
-    <nuxeo-operation id="validateTreeOp" op="FolderDrop.ValidateTree"></nuxeo-operation>
 
     <!-- The action button -->
     <template is="dom-if" if="[[display]]">
-      <div class="action" on-click="_openDialog">
+      <div class="action" on-click="openDialog">
         <paper-icon-button id="dropFolderBtn" icon="icons:folder" noink></paper-icon-button>
         <span class="label" hidden$="[[!showLabel]]">[[i18n('folderDrop.action.tooltip')]]</span>
         <nuxeo-tooltip for="dropFolderBtn">[[i18n('folderDrop.action.tooltip')]]</nuxeo-tooltip>
@@ -106,14 +99,6 @@ Contributors:
              on-drop="_onDrop">
           <iron-icon icon="icons:cloud-upload"></iron-icon>
           <div class="drop-label">[[i18n('folderDrop.dialog.dropLabel')]]</div>
-        </div>
-      </template>
-
-      <!-- Reading the dropped folders (and checking duplicates), before the tree preview -->
-      <template is="dom-if" if="[[_readingTree]]">
-        <div class="progress-section">
-          <div class="progress-label">[[i18n('folderDrop.progress.reading')]]</div>
-          <paper-progress indeterminate></paper-progress>
         </div>
       </template>
 
@@ -139,8 +124,7 @@ Contributors:
                 </template>
                 <iron-icon icon$="[[_lineIcon(line.isFolder)]]"></iron-icon>
                 <template is="dom-if" if="[[line.isDuplicate]]">
-                  <span id="[[_duplicateLineId(line)]]">⚠️</span>
-                  <nuxeo-tooltip for="[[_duplicateLineId(line)]]">[[i18n('folderDrop.warning.oneDuplicate')]]</nuxeo-tooltip>
+                  <span>⚠️<nuxeo-tooltip>[[i18n('folderDrop.warning.oneDuplicate')]]</nuxeo-tooltip></span>
                 </template>
                 <span class="tree-line-name" style="[[_lineNameStyle(line.isDuplicate)]]">[[line.name]]</span>
                 <template is="dom-if" if="[[!line.isFolder]]">
@@ -192,18 +176,10 @@ Contributors:
         <hr>
       </template>
 
-      <!-- Phase: Validation chain, before anything is uploaded -->
-      <template is="dom-if" if="[[_showValidatingProgress]]">
+      <!-- Phases without a known duration: reading the drop, validation chain, types (before the upload) -->
+      <template is="dom-if" if="[[_busyLabel]]">
         <div class="progress-section">
-          <div class="progress-label">[[i18n('folderDrop.progress.validating')]]</div>
-          <paper-progress indeterminate></paper-progress>
-        </div>
-      </template>
-
-      <!-- Phase: Resolving types, before anything is uploaded -->
-      <template is="dom-if" if="[[_showResolvingProgress]]">
-        <div class="progress-section">
-          <div class="progress-label">[[i18n('folderDrop.progress.resolving')]]</div>
+          <div class="progress-label">[[_busyLabel]]</div>
           <paper-progress indeterminate></paper-progress>
         </div>
       </template>
@@ -221,7 +197,7 @@ Contributors:
           <div class="progress-label">[[_uploadProgressLabel]]</div>
           <paper-progress value="[[_uploadProgressValue]]" max="[[_uploadProgressMax]]"></paper-progress>
           <!-- In-flight files list (S3 parallel mode) -->
-          <template is="dom-if" if="[[_hasInFlightFiles]]">
+          <template is="dom-if" if="[[_inFlightFiles.length]]">
             <div class="in-flight-list">
               <template is="dom-repeat" items="[[_inFlightFiles]]" as="inf">
                 <div class="in-flight-item">
@@ -351,12 +327,6 @@ Contributors:
           value: function() { return []; }
         },
 
-        /** Whether we have in-flight files to show */
-        _hasInFlightFiles: {
-          type: Boolean,
-          value: false
-        },
-
         /** Total bytes to upload (denominator of the aggregate progress label) */
         _totalBytes: {
           type: Number,
@@ -375,11 +345,9 @@ Contributors:
        */
       _resetUploader: function() {
         this._inFlightFiles = [];
-        this._hasInFlightFiles = false;
         this._totalBytes = 0;
         this._perFileLoaded = [];
         this._stopAdvisoryLogged = false;
-        this._s3BatchId = null;
         this._uploadResolve = null;
         this._uploadReject = null;
         // Cancel any existing batch from UploaderBehavior
@@ -406,7 +374,6 @@ Contributors:
         var reject = this._uploadReject;
         this._uploadResolve = null;
         this._uploadReject = null;
-        this._hasInFlightFiles = false;
         this._inFlightFiles = [];
         reject(new Error(this._STOP_SENTINEL));
       },
@@ -447,7 +414,6 @@ Contributors:
         this._uploadProgressMax = totalBytes || 1;
         this._uploadProgressLabel = this.i18n('folderDrop.progress.uploading.bytes',
           '0', this.formatSize(totalBytes));
-        this._hasInFlightFiles = true;
         this._inFlightFiles = [];
 
         return new Promise(function(resolve, reject) {
@@ -477,11 +443,11 @@ Contributors:
       },
 
       _onBatchStart: function(e) {
-        this._s3BatchId = e.detail.batchId;
+        // Known right away: a stop or a failure then deletes the batch.
+        this._batchId = e.detail.batchId;
       },
 
       _onBatchFinished: function(e) {
-        this._hasInFlightFiles = false;
         this._inFlightFiles = [];
         if (this._uploadResolve) {
           this._uploadResolve(e.detail.batchId);
@@ -491,7 +457,6 @@ Contributors:
       },
 
       _onBatchFailed: function(e) {
-        this._hasInFlightFiles = false;
         this._inFlightFiles = [];
         if (this._uploadReject) {
           var raw = e.detail.error;
@@ -524,12 +489,9 @@ Contributors:
         // Mark the corresponding _items entry as failed so _withBatchFileIndexes drops it: it has no
         // batch file index, and importing it would attach another file's blob.
         var idx = this._normalizeFileIdx(file && file.index);
-        if (idx !== null) {
-          this._items.forEach(function(item) {
-            if (!item.isFolder && item.fileIndex === idx) {
-              item.uploadFailed = true;
-            }
-          });
+        var item = idx === null ? null : this._fileItem(idx);
+        if (item) {
+          item.uploadFailed = true;
         }
       },
 
@@ -553,17 +515,9 @@ Contributors:
         return idx;
       },
 
-      /**
-       * Override UploaderBehavior._uploadStarted to track in-flight files.
-       * We call the parent implementation first, then add our tracking.
-       */
+      /** Override of UploaderBehavior._uploadStarted, to track the in-flight files. */
       _uploadStarted: function(file) {
-        // Call UploaderBehavior's original implementation
-        file.progress = 0;
-        file.error = false;
-        file.complete = false;
-        this.push('files', file);
-        this.uploading = true;
+        Nuxeo.UploaderBehavior._uploadStarted.call(this, file);
 
         // Track in-flight display
         var idx = this.files.length - 1;
@@ -577,16 +531,9 @@ Contributors:
         this._inFlightFiles = list;
       },
 
-      /**
-       * Override UploaderBehavior._uploadFinished to map fileIdx -> batchFileIndex.
-       */
+      /** Override of UploaderBehavior._uploadFinished, to map fileIdx -> batchFileIndex. */
       _uploadFinished: function(rawIdx) {
-        // Call UploaderBehavior's original implementation
-        this._updateFile(rawIdx, {
-          progress: 100,
-          complete: true,
-          index: rawIdx
-        });
+        Nuxeo.UploaderBehavior._uploadFinished.call(this, rawIdx);
 
         /*
           Map the batch file index onto our _items array. Both upload providers assign indexes
@@ -598,11 +545,10 @@ Contributors:
           console.error('[nuxeo-labs-folder-drop-s3] Unexpected file index from the upload provider:', rawIdx);
           return;
         }
-        this._items.forEach(function(item) {
-          if (!item.isFolder && item.fileIndex === idx) {
-            item.batchFileIndex = rawIdx;
-          }
-        });
+        var item = this._fileItem(idx);
+        if (item) {
+          item.batchFileIndex = rawIdx;
+        }
 
         // Update aggregate progress
         if (this._perFileLoaded && idx < this._perFileLoaded.length) {
@@ -614,12 +560,9 @@ Contributors:
         this._inFlightFiles = this._inFlightFiles.filter(function(f) { return f.idx !== idx; });
       },
 
-      /**
-       * Override UploaderBehavior._uploadProgressUpdated to show per-file progress.
-       */
+      /** Override of UploaderBehavior._uploadProgressUpdated, to show the progress of each file. */
       _uploadProgressUpdated: function(rawIdx, progress) {
-        // Call UploaderBehavior's original implementation
-        this._updateFile(rawIdx, { progress: progress });
+        Nuxeo.UploaderBehavior._uploadProgressUpdated.call(this, rawIdx, progress);
 
         var index = this._normalizeFileIdx(rawIdx);
         if (index === null) {

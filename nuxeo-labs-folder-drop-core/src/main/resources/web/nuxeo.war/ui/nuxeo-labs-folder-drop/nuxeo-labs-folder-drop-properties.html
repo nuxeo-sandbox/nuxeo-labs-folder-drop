@@ -571,8 +571,8 @@ Contributors:
       if (!_selectedPath) {
         return [];
       }
-      var parent = this._getParentRelativePath(_selectedPath);
-      var parentName = parent ? parent.split('/').pop() : '';
+      var parent = FolderDropUtils.parentPath(_selectedPath);
+      var parentName = FolderDropUtils.nameOf(parent);
       var scopes = [{
         id: 'folder',
         label: parent ? this.i18n('folderDrop.properties.applyTo.folder', parentName)
@@ -629,7 +629,7 @@ Contributors:
      * the blob is stored in file:content (so Note is not offered).
      */
     _allowedFileTypes: function(path) {
-      var parentRelPath = this._getParentRelativePath(path);
+      var parentRelPath = FolderDropUtils.parentPath(path);
       var cache = this._allowedTypesCache || (this._allowedTypesCache = {});
       if (cache[parentRelPath]) {
         return cache[parentRelPath];
@@ -666,7 +666,7 @@ Contributors:
      * another type: this is only a warning.
      */
     _autoWarning: function(path) {
-      var parentRelPath = this._getParentRelativePath(path);
+      var parentRelPath = FolderDropUtils.parentPath(path);
       if (this._containerSubtypes(parentRelPath).indexOf('File') !== -1) {
         return '';
       }
@@ -680,19 +680,8 @@ Contributors:
      * Server calls
      * =================================================================== */
 
-    /** Reads the JSON returned by an operation, whether the client already parsed it or not. */
-    _readOperationJson: function(response) {
-      if (response && typeof response.text === 'function') {
-        return response.text().then(function(text) { return JSON.parse(text); });
-      }
-      return Promise.resolve(typeof response === 'string' ? JSON.parse(response) : response);
-    },
-
     _fetchSubtypes: function() {
-      var op = this.$.getSubtypesOp;
-      op.params = { parentId: this.document.uid };
-      op.input = undefined;
-      return op.execute().then(this._readOperationJson);
+      return this._callOperation('FolderDrop.GetSubtypes', { parentId: this.document.uid });
     },
 
     /**
@@ -701,19 +690,14 @@ Contributors:
      * These types are then sent back as presets by _resolveTypes, so the chain runs once per folder.
      */
     _fetchFolderTypes: function() {
-      var folders = this._items.filter(function(item) { return item.isFolder; }).map(function(item) {
-        return { name: item.name, relativePath: item.relativePath, isFolder: true, mimeType: '', size: 0 };
-      });
+      var folders = this._items.filter(function(item) { return item.isFolder; });
       if (folders.length === 0) {
         return Promise.resolve({});
       }
-      var op = this.$.resolveTypesOp;
-      op.params = {
+      return this._callOperation('FolderDrop.ResolveTypes', {
         parentPath: this.document.path,
-        treeJson: JSON.stringify(folders)
-      };
-      op.input = undefined;
-      return op.execute().then(this._readOperationJson).then(function(items) {
+        treeJson: this._treeJson(folders, false)
+      }).then(function(items) {
         var folderTypes = {};
         items.forEach(function(item) {
           if (item.isFolder) {
@@ -734,8 +718,7 @@ Contributors:
         return Promise.resolve(cache[docType]);
       }
       var self = this;
-      var config = Nuxeo.UI && Nuxeo.UI.config;
-      var enrichers = config && config.get ? config.get('enrichers', null) : null;
+      var enrichers = FolderDropUtils.config('enrichers', null);
       return this.$.nx.request().then(function(request) {
         request = request.path('/id/' + self.document.uid + '/@emptyWithDefault')
           .queryParams({ type: docType })
@@ -769,23 +752,18 @@ Contributors:
       });
     },
 
-    _nameOf: function(path) {
-      return path.split('/').pop();
-    },
-
     /** Lower-cased extension of a path, '' when there is none (or for ".hidden" names). */
     _extensionOf: function(path) {
-      var name = this._nameOf(path);
+      var name = FolderDropUtils.nameOf(path);
       var index = name.lastIndexOf('.');
       return index > 0 ? name.substring(index + 1).toLowerCase() : '';
     },
 
     /** True when a subfolder of parentRelPath (at any depth) contains files. */
     _hasFilesInSubfolders: function(parentRelPath) {
-      var self = this;
       var prefix = parentRelPath + '/';
       return this._fileOrder().some(function(path) {
-        return path.indexOf(prefix) === 0 && self._getParentRelativePath(path) !== parentRelPath;
+        return path.indexOf(prefix) === 0 && FolderDropUtils.parentPath(path) !== parentRelPath;
       });
     },
 
@@ -955,7 +933,7 @@ Contributors:
       var custom = this._customizations[path];
       this._setSelectedDocTypeSilently(custom ? custom.type : this._AUTO_TYPE);
       this._loadEditorDocument(custom ? custom.type : null,
-        custom ? custom.properties : { 'dc:title': this._nameOf(path) });
+        custom ? custom.properties : { 'dc:title': FolderDropUtils.nameOf(path) });
       this._scrollSelectedIntoView();
     },
 
@@ -1018,7 +996,7 @@ Contributors:
     _editedProperties: function() {
       var doc = this._editorDocument;
       if (!doc) {
-        return { 'dc:title': this._nameOf(this._selectedPath) };
+        return { 'dc:title': FolderDropUtils.nameOf(this._selectedPath) };
       }
       var empty = this._emptyDocCache && this._emptyDocCache[doc.type];
       var defaults = (empty && empty.properties) || {};
@@ -1074,16 +1052,14 @@ Contributors:
 
     /** Expands the collapsed ancestors of path, so the selected line is visible. */
     _expandAncestors: function(path) {
-      var parts = path.split('/');
       var next = Object.assign({}, this._collapsedPaths);
       var changed = false;
-      for (var i = 1; i < parts.length; i++) {
-        var ancestor = parts.slice(0, i).join('/');
+      FolderDropUtils.ancestors(path).forEach(function(ancestor) {
         if (next[ancestor]) {
           delete next[ancestor];
           changed = true;
         }
-      }
+      });
       if (changed) {
         this._collapsedPaths = next;
         this._treeLines = this._computeTreeLines(this._allNodes, next);
@@ -1129,7 +1105,7 @@ Contributors:
           var existing = next[path];
           var properties = JSON.parse(JSON.stringify(source.properties));
           properties['dc:title'] = (existing && existing.properties && existing.properties['dc:title'])
-            || self._nameOf(path);
+            || FolderDropUtils.nameOf(path);
           next[path] = { type: source.type, properties: properties };
           applied++;
         });
@@ -1144,7 +1120,7 @@ Contributors:
     _applyTargets: function(scope) {
       var self = this;
       var selected = this._selectedPath;
-      var parent = this._getParentRelativePath(selected);
+      var parent = FolderDropUtils.parentPath(selected);
       var extension = this._extensionOf(selected);
       return this._fileOrder().filter(function(path) {
         if (path === selected) {
@@ -1152,7 +1128,7 @@ Contributors:
         }
         switch (scope) {
           case 'folder':
-            return self._getParentRelativePath(path) === parent;
+            return FolderDropUtils.parentPath(path) === parent;
           case 'subtree':
             return parent === '' || path.indexOf(parent + '/') === 0;
           case 'extension':
@@ -1210,7 +1186,7 @@ Contributors:
     _topLevelTitlesKey: function() {
       var self = this;
       return JSON.stringify((this._items || []).filter(function(item) {
-        return item.relativePath.indexOf('/') === -1;
+        return FolderDropUtils.isTopLevel(item.relativePath);
       }).map(function(item) {
         return self._effectiveTitle(item);
       }).sort());
@@ -1224,9 +1200,8 @@ Contributors:
       this._checkDuplicates().catch(function(err) {
         console.warn('[nuxeo-labs-folder-drop] Duplicate check failed:', err);
       }).then(function() {
-        var duplicates = self._duplicateNames || {};
         self._allNodes = self._allNodes.map(function(node) {
-          var isDuplicate = node.depth === 0 && !!duplicates[self._effectiveTitle(node)];
+          var isDuplicate = self._isDuplicate(node);
           return isDuplicate === node.isDuplicate ? node : Object.assign({}, node, { isDuplicate: isDuplicate });
         });
         self._treeLines = self._computeTreeLines(self._allNodes, self._collapsedPaths);

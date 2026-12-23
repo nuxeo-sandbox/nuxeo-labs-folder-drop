@@ -24,6 +24,12 @@ Contributors:
 <script>
   var FolderDropUtils = {
 
+    /** Value of a Web UI configuration key (Nuxeo.UI.config), or defaultValue when there is no configuration. */
+    config: function(key, defaultValue) {
+      var config = Nuxeo.UI && Nuxeo.UI.config;
+      return config && config.get ? config.get(key, defaultValue) : defaultValue;
+    },
+
     /**
      * Returns true when the S3 upload element (nuxeo-labs-folder-drop-s3) must be used, false for the
      * server one (nuxeo-labs-folder-drop), from the runtime property
@@ -37,11 +43,9 @@ Contributors:
      *            matches the actual upload provider.
      */
     useS3Upload: function() {
-      var config = Nuxeo.UI && Nuxeo.UI.config;
-      var mode = (config && config.get) ? config.get('folderDrop.uploadProvider', 'auto') : 'auto';
-      mode = (mode || 'auto').toString().toLowerCase();
+      var mode = (FolderDropUtils.config('folderDrop.uploadProvider', 'auto') || 'auto').toString().toLowerCase();
       // Same flag the Web UI S3 addon checks to set its default upload provider.
-      var s3Enabled = (config && config.get) ? config.get('s3.useDirectUpload', false) : false;
+      var s3Enabled = FolderDropUtils.config('s3.useDirectUpload', false);
 
       if (mode === 's3') {
         if (!s3Enabled) {
@@ -90,6 +94,33 @@ Contributors:
     isFileDrag: function(e) {
       var types = e && e.dataTransfer && e.dataTransfer.types;
       return !!types && Array.prototype.indexOf.call(types, 'Files') !== -1;
+    },
+
+    /* ===================================================================
+     * Relative paths of the dropped items ("folder/subfolder/file.txt")
+     * =================================================================== */
+
+    /** True for an item dropped at the top level. */
+    isTopLevel: function(path) {
+      return path.indexOf('/') === -1;
+    },
+
+    /** Relative path of the folder holding the item, '' for a top-level item. */
+    parentPath: function(path) {
+      var index = path.lastIndexOf('/');
+      return index === -1 ? '' : path.substring(0, index);
+    },
+
+    nameOf: function(path) {
+      return path.substring(path.lastIndexOf('/') + 1);
+    },
+
+    /** Relative paths of the folders holding the item, from the top level down. */
+    ancestors: function(path) {
+      var parts = path.split('/');
+      return parts.slice(0, -1).map(function(part, index) {
+        return parts.slice(0, index + 1).join('/');
+      });
     }
   };
 </script>
