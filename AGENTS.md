@@ -64,7 +64,9 @@ Both elements share all common logic via `FolderDropCommonBehavior` defined in `
 ### Two Modes of Operation (server-side)
 
 1. **Default (no callback chain)**: Folders become "Folder" documents. Files use FileManager.Import.
-2. **With callback chain**: `FolderDrop.ResolveTypes` operation calls the chain per item. Chain sets context variable `FolderDrop_Result` = `{"docType": "..."}`. All documents are then created explicitly. If the chain returns `null` / no `docType`, the server falls back to its default (`FolderDropServiceImpl.setDefaultDocType()`): "Folder" for folders, FileManager.Import for files.
+2. **With callback chain**: `FolderDrop.ResolveTypes` operation calls the chain per item. Chain sets context variable `FolderDrop_Result` = `{"docType": "..."}`. All documents are then created explicitly. If the chain returns `null` / no `docType`, the server falls back to its default (`FolderDropServiceImpl.resolveDocTypes()`): "Folder" for folders, FileManager.Import for files.
+
+`parseTree()` reads each item once into a `TreeItem` record (defaults applied there: `relativePath` falls back to `name`, a folder has no MIME type and a size of 0). Every check works on that list, and `resolveTypes()` returns the received JSON nodes with their `docType` set. Both chains run through `runChain()`, with a new `OperationContext` per run on purpose: a run must never see the variables set by the previous one.
 
 ### Server-Side Filters & Limits
 
@@ -117,7 +119,7 @@ Server side, `FolderDrop.RollbackImport` performs a **hard delete** (`CoreSessio
 - **Parameters** (snake_case — these are the actual constants in `FolderDropService.java`): `name` (String), `is_folder` (boolean), `mime_type` (String), `size` (long), `relative_path` (String)
 - **Must set**: context variable `FolderDrop_Result` = JSON string `{"docType": "MyType"}`
 - If the chain does not set `FolderDrop_Result`, or sets it without a `docType`, the server falls back to its built-in defaults ("Folder" / FileManager.Import).
-- Items received with a non-blank `docType` are **not** passed to the chain and keep their type (`FolderDropServiceImpl.getPresetDocType()`); `validatePresetDocTypes()` checks the type exists and is folderish for a folder.
+- Items received with a non-blank `docType` are **not** passed to the chain and keep their type (`TreeItem.docType()` in `FolderDropServiceImpl`); `validatePresetDocTypes()` checks the type exists and is folderish for a folder.
 
 ### Validation Chain Contract (`FolderDrop.ValidateTree`)
 
@@ -156,6 +158,8 @@ Server side, `FolderDrop.RollbackImport` performs a **hard delete** (`CoreSessio
 
 All sub-elements are optional and **contributions are merged in registration order** (`FolderDropDescriptor.merge()`): an omitted element keeps the previously contributed value. A contribution that only sets `<callbackChain>` must NOT reset the filters — that regression is covered by `testCallbackChainContributionKeepsDenyPatterns`.
 
+`FolderDropDescriptor` is a Nuxeo `Descriptor` with a single id (`UNIQUE_DESCRIPTOR_ID`): `DefaultComponent` registers every contribution, and `getConfiguration()` (`getDescriptor()`) merges them through `merge()`, which must return a new instance and never modify `this`. Do not add back a hand-made contribution list.
+
 When no contribution provides `filterHiddenFiles` / `mimeTypeDenyPatterns`, the service reads the matching `org.nuxeo.web.ui.folderDrop.*` property from `ConfigurationService` — the exact same source the client reads. There is deliberately no default contribution in `folderdrop-service.xml`, and no `${...}` substitution (that resolves against nuxeo.conf only, which desynchronises client and server).
 
 ### Runtime Properties (`folderdrop-properties.xml`)
@@ -189,6 +193,8 @@ If you add a new XML contribution, you **must** add it to both `MANIFEST.MF` and
 If you add a new automation operation Java class, register it in `OSGI-INF/folderdrop-operations.xml`. Currently registered: `FolderDropResolveTypesOp`, `FolderDropNotifyDoneOp`, `FolderDropRollbackImportOp`, `FolderDropGetSubtypesOp`, `FolderDropValidateTreeOp`.
 
 ## Security Model
+
+Every operation checks `ADD_CHILDREN` on the parent through `FolderDropPermissions.checkAddChildren()`: use it in any new operation.
 
 - `FolderDrop.ResolveTypes` requires `ADD_CHILDREN` on the parent.
 - `FolderDrop.ValidateTree` requires `ADD_CHILDREN` on the parent. Like the filters and limits, the validation chain is NOT a security control: a client that never calls it bypasses it.

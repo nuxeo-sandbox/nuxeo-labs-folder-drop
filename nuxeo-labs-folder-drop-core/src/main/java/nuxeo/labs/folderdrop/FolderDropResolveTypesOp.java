@@ -26,25 +26,12 @@ import org.nuxeo.ecm.automation.core.annotations.Param;
 import org.nuxeo.ecm.core.api.Blob;
 import org.nuxeo.ecm.core.api.Blobs;
 import org.nuxeo.ecm.core.api.CoreSession;
-import org.nuxeo.ecm.core.api.DocumentSecurityException;
 import org.nuxeo.ecm.core.api.PathRef;
-import org.nuxeo.ecm.core.api.security.SecurityConstants;
 import org.nuxeo.runtime.api.Framework;
 
 /**
- * Automation operation that resolves document types for a folder tree.
- * <p>
- * Receives a JSON array as a string parameter describing the tree structure
- * (folders and files) and returns a JSON blob with "docType" populated for each item.
- * <p>
- * If no callback chain is configured, defaults are used:
- * folders → "Folder", files → null (FileManager.Import will be used).
- * <p>
- * If a callback chain is configured, it is called for each item to determine
- * the document type.
- * <p>
- * Items received with a non-blank "docType" keep it: they are neither defaulted nor passed to the
- * callback chain (since 2025.7).
+ * Resolves the document type of every item of a dropped tree: see {@link FolderDropService#resolveTypes}. Returns
+ * the same tree, as a JSON blob, with "docType" set on every item.
  * <p>
  * This FolderDrop.ResolveTypes operation is mainly an internal operation. Developers
  * can still override it if they need to tune the behavior without changing the whole
@@ -69,16 +56,9 @@ public class FolderDropResolveTypesOp {
 
     @OperationMethod
     public Blob run() {
-        // Enforce that the caller is allowed to add children to the target parent.
-        // The configured callback chain receives this parent as input, so without
-        // this check any authenticated user could trigger chain side-effects on
-        // any document they can read.
-        var parentRef = new PathRef(parentPath);
-        if (!session.hasPermission(parentRef, SecurityConstants.ADD_CHILDREN)) {
-            throw new DocumentSecurityException(
-                    "Privilege '" + SecurityConstants.ADD_CHILDREN + "' is not granted to '"
-                            + session.getPrincipal().getName() + "' on document " + parentPath);
-        }
+        // The callback chain receives the parent as input: without this check, any user could trigger the
+        // chain side effects on any document they can read.
+        FolderDropPermissions.checkAddChildren(session, new PathRef(parentPath));
         var service = Framework.getService(FolderDropService.class);
         var result = service.resolveTypes(session, treeJson, parentPath);
         return Blobs.createJSONBlob(result);

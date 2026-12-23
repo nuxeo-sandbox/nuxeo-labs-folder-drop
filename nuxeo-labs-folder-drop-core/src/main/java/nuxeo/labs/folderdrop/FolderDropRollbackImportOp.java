@@ -36,7 +36,6 @@ import org.nuxeo.ecm.core.api.DocumentRef;
 import org.nuxeo.ecm.core.api.DocumentSecurityException;
 import org.nuxeo.ecm.core.api.IdRef;
 import org.nuxeo.ecm.core.api.NuxeoException;
-import org.nuxeo.ecm.core.api.security.SecurityConstants;
 import org.nuxeo.runtime.api.Framework;
 import org.nuxeo.runtime.services.config.ConfigurationService;
 
@@ -112,11 +111,7 @@ public class FolderDropRollbackImportOp {
         if (!session.exists(parentRef)) {
             throw new NuxeoException("Parent document does not exist: " + parentId);
         }
-        if (!session.hasPermission(parentRef, SecurityConstants.ADD_CHILDREN)) {
-            throw new DocumentSecurityException(
-                    "Privilege '" + SecurityConstants.ADD_CHILDREN + "' is not granted to '"
-                            + session.getPrincipal().getName() + "' on document " + parentId);
-        }
+        FolderDropPermissions.checkAddChildren(session, parentRef);
 
         var maxAge = Duration.ofSeconds(Framework.getService(ConfigurationService.class)
                                                  .getLong(PROP_MAX_AGE_SECONDS, DEFAULT_MAX_AGE_SECONDS));
@@ -124,7 +119,6 @@ public class FolderDropRollbackImportOp {
         var principal = session.getPrincipal().getName();
 
         var refs = new ArrayList<DocumentRef>();
-        var collected = new ArrayList<String>();
         for (var raw : ids.split(",")) {
             var trimmed = raw.trim();
             if (trimmed.isEmpty()) {
@@ -138,7 +132,6 @@ public class FolderDropRollbackImportOp {
             var doc = session.getDocument(ref);
             checkDeletable(doc, trimmed, parentRef, principal, oldestAccepted, maxAge);
             refs.add(ref);
-            collected.add(trimmed);
         }
 
         if (refs.isEmpty()) {
@@ -146,7 +139,7 @@ public class FolderDropRollbackImportOp {
         }
 
         log.info("FolderDrop.RollbackImport: permanently deleting {} document(s) under parent {}: {}",
-                refs.size(), parentId, collected);
+                refs.size(), parentId, refs);
 
         // Hard delete (NOT trash). Cascades to children automatically.
         for (int from = 0; from < refs.size(); from += DELETE_CHUNK_SIZE) {

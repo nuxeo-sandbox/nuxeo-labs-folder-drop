@@ -20,19 +20,22 @@
 package nuxeo.labs.folderdrop;
 
 import static java.lang.Boolean.TRUE;
+import static org.apache.commons.lang3.ObjectUtils.getIfNull;
 
 import org.apache.commons.lang3.StringUtils;
 import org.nuxeo.common.xmap.annotation.XNode;
 import org.nuxeo.common.xmap.annotation.XObject;
+import org.nuxeo.runtime.model.Descriptor;
 
 /**
  * Descriptor for the FolderDrop service configuration.
  * <p>
- * Every element is optional. An element that is <b>absent</b> from a contribution leaves the value
- * inherited from previously registered contributions (or, for the filter settings, from the
- * {@code org.nuxeo.web.ui.folderDrop.*} configuration properties). An element that is <b>present but
- * empty</b> explicitly resets the value. This is why the fields are exposed as nullable raw strings:
- * {@code null} means "not contributed", {@code ""} means "contributed as empty".
+ * Every element is optional. Contributions are merged in registration order (see {@link #merge}): an
+ * element that is <b>absent</b> from a contribution leaves the value inherited from previously registered
+ * contributions (or, for the filter settings, from the {@code org.nuxeo.web.ui.folderDrop.*}
+ * configuration properties). An element that is <b>present but empty</b> explicitly resets the value.
+ * This is why the fields are exposed as nullable raw strings: {@code null} means "not contributed",
+ * {@code ""} means "contributed as empty".
  * <p>
  * Example XML contribution:
  * <pre>
@@ -49,7 +52,7 @@ import org.nuxeo.common.xmap.annotation.XObject;
  * @since 2025.1
  */
 @XObject("configuration")
-public class FolderDropDescriptor {
+public class FolderDropDescriptor implements Descriptor {
 
     @XNode("callbackChain")
     protected String callbackChain;
@@ -63,6 +66,16 @@ public class FolderDropDescriptor {
 
     @XNode("filterHiddenFiles")
     protected String filterHiddenFiles;
+
+    /**
+     * There is a single configuration: every contribution is merged into it.
+     *
+     * @since 2025.10
+     */
+    @Override
+    public String getId() {
+        return UNIQUE_DESCRIPTOR_ID;
+    }
 
     public String getCallbackChain() {
         return callbackChain;
@@ -79,16 +92,6 @@ public class FolderDropDescriptor {
 
     public String getMimeTypeDenyPatterns() {
         return mimeTypeDenyPatterns;
-    }
-
-    /**
-     * Returns the raw, possibly null {@code filterHiddenFiles} value. {@code null} means the element
-     * was not contributed at all.
-     *
-     * @since 2025.6
-     */
-    public String getFilterHiddenFiles() {
-        return filterHiddenFiles;
     }
 
     /**
@@ -112,26 +115,19 @@ public class FolderDropDescriptor {
     }
 
     /**
-     * Merges {@code other} into this descriptor: every element {@code other} actually contributed
-     * (non-null) overrides the current value, the others are left untouched.
+     * Returns a new descriptor where every element {@code other}, registered after this one, actually
+     * contributed (non-null) overrides the value of this one.
      *
-     * @since 2025.6
+     * @since 2025.10
      */
-    public void merge(FolderDropDescriptor other) {
-        if (other == null) {
-            return;
-        }
-        if (other.callbackChain != null) {
-            callbackChain = other.callbackChain;
-        }
-        if (other.validationChain != null) {
-            validationChain = other.validationChain;
-        }
-        if (other.mimeTypeDenyPatterns != null) {
-            mimeTypeDenyPatterns = other.mimeTypeDenyPatterns;
-        }
-        if (other.filterHiddenFiles != null) {
-            filterHiddenFiles = other.filterHiddenFiles;
-        }
+    @Override
+    public FolderDropDescriptor merge(Descriptor other) {
+        var later = (FolderDropDescriptor) other;
+        var merged = new FolderDropDescriptor();
+        merged.callbackChain = getIfNull(later.callbackChain, callbackChain);
+        merged.validationChain = getIfNull(later.validationChain, validationChain);
+        merged.mimeTypeDenyPatterns = getIfNull(later.mimeTypeDenyPatterns, mimeTypeDenyPatterns);
+        merged.filterHiddenFiles = getIfNull(later.filterHiddenFiles, filterHiddenFiles);
+        return merged;
     }
 }

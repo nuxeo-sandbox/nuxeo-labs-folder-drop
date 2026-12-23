@@ -25,9 +25,7 @@ import org.nuxeo.ecm.automation.core.annotations.Param;
 import org.nuxeo.ecm.core.api.Blob;
 import org.nuxeo.ecm.core.api.Blobs;
 import org.nuxeo.ecm.core.api.CoreSession;
-import org.nuxeo.ecm.core.api.DocumentSecurityException;
 import org.nuxeo.ecm.core.api.IdRef;
-import org.nuxeo.ecm.core.api.security.SecurityConstants;
 import org.nuxeo.runtime.api.Framework;
 
 /**
@@ -54,11 +52,7 @@ public class FolderDropGetSubtypesOp {
     @OperationMethod
     public Blob run() {
         var parentRef = new IdRef(parentId);
-        if (!session.hasPermission(parentRef, SecurityConstants.ADD_CHILDREN)) {
-            throw new DocumentSecurityException(
-                    "Privilege '" + SecurityConstants.ADD_CHILDREN + "' is not granted to '"
-                            + session.getPrincipal().getName() + "' on document " + parentId);
-        }
+        FolderDropPermissions.checkAddChildren(session, parentRef);
         var service = Framework.getService(FolderDropService.class);
         return Blobs.createJSONBlob(service.getSubtypes(session, session.getDocument(parentRef)));
     }
