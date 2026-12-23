@@ -97,7 +97,7 @@ Click **Upload** to start the import. Before anything is uploaded, the import is
 2. **Uploading files** — Files are uploaded to a batch on the server, with a progress bar showing the count (e.g., "Uploading files... (5/12)"). The name and size of the file currently being uploaded are displayed below the progress bar. For large files (> 10 MB), an additional animated progress bar indicates the upload is still in progress.
 3. **Creating documents** — Folders and files are created in Nuxeo, with a combined progress bar (e.g., "Creating documents... (8/15)")
 
-Each completed phase shows a checkmark (for the document types, only when the callback chain returned types).
+Each completed phase shows a checkmark.
 
 <img src="README-Images/03-UploadRunning.png" alt="Upload Running" width="700">
 

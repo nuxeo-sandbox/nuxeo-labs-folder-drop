@@ -1221,12 +1221,10 @@ Contributors:
     _resolveBeforeUpload: function() {
       var self = this;
       this._showResolvingProgress = true;
-      this._resolveTypes().then(function(result) {
+      this._resolveTypes().then(function(resolvedItems) {
         self._showResolvingProgress = false;
-        if (result.hadCallback) {
-          self._resolvingDone = true;
-        }
-        self._uploadAndImport(result.resolvedItems);
+        self._resolvingDone = true;
+        self._uploadAndImport(resolvedItems);
       }, function(err) {
         console.error('[nuxeo-labs-folder-drop] Type resolution failed:', err);
         self._showResolvingProgress = false;
@@ -1337,33 +1335,13 @@ Contributors:
     /**
      * Calls FolderDrop.ResolveTypes to get the doc type of every item, before anything is uploaded.
      * The server also re-checks the limits and the filters, and checks that every known type is
-     * allowed in its container. Returns { resolvedItems, hadCallback }.
+     * allowed in its container. Resolves to the items, each with its docType (null for a file left to
+     * FileManager.Import).
      */
     _resolveTypes: function() {
-      var self = this;
       return this._callOperation('FolderDrop.ResolveTypes', {
         parentPath: this.document.path,
         treeJson: this._treeJson(this._items, false)
-      }).then(function(resolvedItems) {
-        /*
-          Whether the callback chain ran. Folders always get a docType (the server defaults them to
-          "Folder"), so only files can tell the two modes apart -- except for a folder-only tree,
-          where no file exists and the checkmark would never show. Fall back to the folder docTypes
-          in that case: anything other than "Folder" means a chain produced it.
-          Files whose type the user chose in the "Set properties" editor prove nothing: ignore them.
-        */
-        var serverFiles = resolvedItems.filter(function(item) {
-          return !item.isFolder && !(self._customizations && self._customizations[item.relativePath]);
-        });
-        var hadCallback = serverFiles.some(function(item) {
-          return item.docType !== null && item.docType !== undefined;
-        });
-        if (!hadCallback && serverFiles.length === 0) {
-          hadCallback = resolvedItems.some(function(item) {
-            return item.isFolder && item.docType && item.docType !== 'Folder';
-          });
-        }
-        return { resolvedItems: resolvedItems, hadCallback: hadCallback };
       });
     },
 
